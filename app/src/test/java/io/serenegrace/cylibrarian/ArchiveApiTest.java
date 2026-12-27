@@ -1,0 +1,136 @@
+package io.serenegrace.cylibrarian;
+
+import static org.junit.Assert.*;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.pm.ProviderInfo;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.concurrent.TimeUnit;
+import okhttp3.OkHttpClient;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.tls.HandshakeCertificates;
+import okhttp3.tls.HeldCertificate;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowContentResolver;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28)
+public class ArchiveApiTest {
+  @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+  public static final class PhotoProvider extends ContentProvider {
+    File file;
+
+    @Override
+    public boolean onCreate() {
+      return true;
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode)
+        throws java.io.FileNotFoundException {
+      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override
+    public Cursor query(
+        Uri uri, String[] projection, String selection, String[] args, String sort) {
+      return null;
+    }
+
+    @Override
+    public String getType(Uri uri) {
+      return "image/jpeg";
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+      return null;
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] args) {
+      return 0;
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] args) {
+      return 0;
+    }
+  }
+
+  @Test
+  public void authenticatedStatusAndStreamingUpload() throws Exception {
+    HeldCertificate certificate =
+        new HeldCertificate.Builder().addSubjectAlternativeName("localhost").build();
+    HandshakeCertificates serverCerts =
+        new HandshakeCertificates.Builder().heldCertificate(certificate).build();
+    HandshakeCertificates clientCerts =
+        new HandshakeCertificates.Builder()
+            .addTrustedCertificate(certificate.certificate())
+            .build();
+    MockWebServer server = new MockWebServer();
+    server.useHttps(serverCerts.sslSocketFactory(), false);
+    try {
+      server.enqueue(
+          new MockResponse()
+              .setResponseCode(204)
+              .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.enqueue(new MockResponse().setBody("{\"found\":false}"));
+      server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":true}"));
+      server.start();
+      PhotoProvider provider = new PhotoProvider();
+      ProviderInfo info = new ProviderInfo();
+      info.authority = "photos.test";
+      provider.attachInfo(RuntimeEnvironment.getApplication(), info);
+      provider.file = temporary.newFile("photo.jpg");
+      byte[] photo = "test photo".getBytes(StandardCharsets.UTF_8);
+      Files.write(provider.file.toPath(), photo);
+      ShadowContentResolver.registerProviderInternal("photos.test", provider);
+      String origin = server.url("/").toString().replaceAll("/$", "");
+      OkHttpClient client =
+          new OkHttpClient.Builder()
+              .sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager())
+              .build();
+      ArchiveApi api = new ArchiveApi(origin, "test-password", client);
+      api.login();
+      String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      assertFalse(api.found(digest));
+      api.upload(
+          RuntimeEnvironment.getApplication().getContentResolver(),
+          Uri.parse("content://photos.test/1"),
+          "photo.jpg",
+          "Tester",
+          digest,
+          () -> true);
+      RecordedRequest login = server.takeRequest(5, TimeUnit.SECONDS);
+      RecordedRequest status = server.takeRequest(5, TimeUnit.SECONDS);
+      RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);
+      assertEquals("/canalave/api/login", login.getPath());
+      assertEquals(origin, login.getHeader("Origin"));
+      assertEquals("/canalave/mobile/status", status.getPath());
+      assertEquals("__Secure-canalave=session", status.getHeader("Cookie"));
+      assertTrue(status.getBody().readUtf8().contains(digest));
+      assertEquals("/canalave/mobile/upload", upload.getPath());
+      assertEquals(digest, upload.getHeader("X-Content-SHA256"));
+      assertEquals("VGVzdGVy", upload.getHeader("X-Contributor"));
+      assertArrayEquals(photo, upload.getBody().readByteArray());
+    } finally {
+      server.shutdown();
+    }
+  }
+}

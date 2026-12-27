@@ -1,0 +1,184 @@
+package io.serenegrace.cylibrarian;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.Manifest;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.pm.ProviderInfo;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import java.io.File;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowContentResolver;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28)
+public class BackupJobTest {
+  @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+  public static final class Photos extends ContentProvider {
+    boolean present = true;
+    int queries;
+    File file;
+
+    @Override
+    public boolean onCreate() {
+      return true;
+    }
+
+    @Override
+    public Cursor query(
+        Uri uri, String[] projection, String selection, String[] args, String sort) {
+      queries++;
+      MatrixCursor cursor = new MatrixCursor(projection);
+      if (present) {
+        Object[] values = new Object[projection.length];
+        for (int i = 0; i < projection.length; i++) {
+          switch (projection[i]) {
+            case MediaStore.Images.Media._ID:
+              values[i] = 7L;
+              break;
+            case MediaStore.Images.Media.DISPLAY_NAME:
+              values[i] = "photo.jpg";
+              break;
+            case MediaStore.Images.Media.BUCKET_ID:
+              values[i] = "42";
+              break;
+            case MediaStore.Images.Media.SIZE:
+              values[i] = 100L;
+              break;
+            case MediaStore.Images.Media.DATE_MODIFIED:
+              values[i] = 1L;
+              break;
+            case MediaStore.Images.Media.DATE_ADDED:
+              values[i] = 1L;
+              break;
+          }
+        }
+        cursor.addRow(values);
+      }
+      return cursor;
+    }
+
+    @Override
+    public String getType(Uri uri) {
+      return "image/jpeg";
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode)
+        throws java.io.FileNotFoundException {
+      return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+      return null;
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] args) {
+      return 0;
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] args) {
+      return 0;
+    }
+  }
+
+  @Test
+  public void delayedDiscoveryDeletedPhotoAndPause() throws Exception {
+    Context context = RuntimeEnvironment.getApplication();
+    shadowOf(RuntimeEnvironment.getApplication())
+        .grantPermissions(Manifest.permission.READ_EXTERNAL_STORAGE);
+    Photos provider = new Photos();
+    ProviderInfo info = new ProviderInfo();
+    info.authority = "media";
+    provider.attachInfo(context, info);
+    provider.file = temporary.newFile("photo.jpg");
+    Files.write(provider.file.toPath(), new byte[100]);
+    ShadowContentResolver.registerProviderInternal("media", provider);
+    Settings settings = new Settings(context);
+    settings
+        .prefs
+        .edit()
+        .clear()
+        .putBoolean("paused", false)
+        .putString("origin", "https://127.0.0.1:1")
+        .putString("contributor", "Tester")
+        .putLong("delay", 10)
+        .putStringSet("albums", Collections.singleton("external:42"))
+        .commit();
+    BackupJob job = Robolectric.buildService(BackupJob.class).create().get();
+    Method scan = BackupJob.class.getDeclaredMethod("scan", AtomicBoolean.class, long.class);
+    scan.setAccessible(true);
+
+    long next = (long) scan.invoke(job, new AtomicBoolean(), 0L);
+    assertTrue(next > 590_000 && next <= 600_000);
+    try (PhotoDatabase database = new PhotoDatabase(context)) {
+      assertTrue(database.observe("external:7", 100, 1, 1, -1, 0).firstSeen > 0);
+      database.getWritableDatabase().execSQL("UPDATE photos SET first_seen=0");
+    }
+    byte[] changed = new byte[100];
+    Arrays.fill(changed, (byte) 1);
+    Files.write(provider.file.toPath(), changed);
+    scan.invoke(job, new AtomicBoolean(), 0L);
+    try (PhotoDatabase database = new PhotoDatabase(context)) {
+      assertTrue(database.observe("external:7", 100, 1, 1, -1, 0).firstSeen > 0);
+      database.getWritableDatabase().execSQL("UPDATE photos SET first_seen=0");
+    }
+    provider.present = false;
+    scan.invoke(job, new AtomicBoolean(), 0L);
+    provider.present = true;
+    int previous = provider.queries;
+    settings.prefs.edit().putBoolean("paused", true).commit();
+    scan.invoke(job, new AtomicBoolean(), 0L);
+    assertEquals(previous, provider.queries);
+  }
+
+  @Test
+  public void changedPhotoRestartsDelayAndServerChangeClearsChecks() {
+    Context context = RuntimeEnvironment.getApplication();
+    try (PhotoDatabase database = new PhotoDatabase(context)) {
+      assertEquals(1000, database.observe("external:123", 10, 1, 1, -1, 1000).firstSeen);
+      database.update("external:123", "digest", 2000, "https://old.example");
+      assertEquals(1000, database.observe("external:123", 10, 1, 1, -1, 3000).firstSeen);
+      assertEquals(
+          "https://old.example",
+          database.observe("external:123", 10, 1, 1, -1, 3000).checkedOrigin);
+      database.clearChecks();
+      assertEquals(0, database.observe("external:123", 10, 1, 1, -1, 3000).checked);
+      PhotoDatabase.State changed = database.observe("external:123", 11, 2, 1, -1, 3000);
+      assertEquals(3000, changed.firstSeen);
+      assertNull(changed.digest);
+      assertEquals(603000, BackupPolicy.due(changed.firstSeen, 10, changed.checked));
+      database.update("external:123", "old", 4000, "https://old.example");
+      database.changedContent("external:123", "new", 5000);
+      PhotoDatabase.State contentChanged = database.observe("external:123", 11, 2, 1, -1, 6000);
+      assertEquals(5000, contentChanged.firstSeen);
+      assertEquals("new", contentChanged.digest);
+      assertEquals(0, contentChanged.checked);
+      assertNull(contentChanged.checkedOrigin);
+      assertEquals(7000, database.observe("external:123", 11, 2, 1, 8, 7000).firstSeen);
+    }
+  }
+}
