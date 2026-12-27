@@ -93,7 +93,7 @@ final class ArchiveApi {
     }
   }
 
-  void upload(
+  boolean upload(
       ContentResolver resolver,
       Uri uri,
       String name,
@@ -138,8 +138,9 @@ final class ArchiveApi {
             .post(body)
             .build();
     try (Response response = client.newCall(upload).execute()) {
-      if (!response(response).getBoolean("found"))
-        throw new IOException("Canalave did not accept photo");
+      JSONObject result = response(response);
+      if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photo");
+      return result.getBoolean("queued");
     }
   }
 }

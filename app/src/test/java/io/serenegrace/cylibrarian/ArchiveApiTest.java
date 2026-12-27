@@ -92,6 +92,7 @@ public class ArchiveApiTest {
               .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
       server.enqueue(new MockResponse().setBody("{\"found\":false}"));
       server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":true}"));
+      server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":false}"));
       server.start();
       PhotoProvider provider = new PhotoProvider();
       ProviderInfo info = new ProviderInfo();
@@ -110,13 +111,22 @@ public class ArchiveApiTest {
       api.login();
       String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       assertFalse(api.found(digest, "Tester"));
-      api.upload(
-          RuntimeEnvironment.getApplication().getContentResolver(),
-          Uri.parse("content://photos.test/1"),
-          "photo.jpg",
-          "Tester",
-          digest,
-          () -> true);
+      assertTrue(
+          api.upload(
+              RuntimeEnvironment.getApplication().getContentResolver(),
+              Uri.parse("content://photos.test/1"),
+              "photo.jpg",
+              "Tester",
+              digest,
+              () -> true));
+      assertFalse(
+          api.upload(
+              RuntimeEnvironment.getApplication().getContentResolver(),
+              Uri.parse("content://photos.test/1"),
+              "photo.jpg",
+              "Tester",
+              digest,
+              () -> true));
       RecordedRequest login = server.takeRequest(5, TimeUnit.SECONDS);
       RecordedRequest status = server.takeRequest(5, TimeUnit.SECONDS);
       RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);

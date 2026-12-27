@@ -287,14 +287,15 @@ public final class BackupJob extends JobService {
         }
         if (!api.found(hash, contributor)) {
           if (!allowed(settings, photo, stopped, revision) || !unchanged(photo)) continue;
-          api.upload(
+          if (api.upload(
               getContentResolver(),
               photo.uri(),
               photo.name,
               contributor,
               hash,
-              () -> allowed(settings, photo, stopped, revision));
-          queued++;
+              () -> allowed(settings, photo, stopped, revision))) {
+            queued++;
+          }
         }
         if (allowed(settings, photo, stopped, revision) && unchanged(photo))
           database.update(photo.key(), hash, System.currentTimeMillis(), origin);
