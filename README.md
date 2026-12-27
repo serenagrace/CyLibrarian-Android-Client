@@ -1,6 +1,6 @@
 # CyLibrarian Android
 
-Current app version: **v0.0.2**.
+Current app version: **v0.0.3**.
 
 Back up selected photo albums to Canalave over its private HTTPS portal.
 The existing WireGuard connection can provide network access; the app does not
@@ -25,10 +25,17 @@ Android Keystore and excludes app data from device backup and transfer.
 
 ## Use
 
-Install the debug APK, allow access to all photos, and enter the portal address,
+Install the release APK, allow access to all photos, and enter the portal address,
 contributor, and portal password. Select the albums to include. The app starts
 paused; clear **Pause automatic uploads** and save to start. For a portal with
 password-free login, select that option instead of entering a password.
+
+The progress display updates while the app is open. It shows the current scan,
+upload progress, and counts sent for approval or waiting for the delay. Between
+scans it shows the last scan result or error, the Android job's scheduling state,
+and its estimated earliest start. Android may delay scheduled work. Upload
+progress reports bytes sent by the app; the server must still accept the photo
+into its approval queue.
 
 The delay starts after the app discovers and reads a photo. Modified photos restart
 the delay; deleted photos are not uploaded. Android schedules background scans,
@@ -52,7 +59,9 @@ With JDK 21, Android SDK Platform 35, and Build Tools 35.0.0:
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-The installable debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Debug
-builds are signed with the builder's debug key; upgrades require the same signing
-key. GitHub Actions runs the same checks and publishes the debug APK as an
-artifact on pushes, pull requests, and manual runs.
+For a signed, non-debug release, keep the release keystore and its password in
+the gitignored `.signing/` directory, then run `./gradlew assembleRelease`. The
+APK is `app/build/outputs/apk/release/app-release.apk`. Preserve the signing key
+securely: Android requires the same key for future upgrades. Never commit or
+share the keystore or password. GitHub Actions runs the checks above and
+publishes a debug APK as a CI artifact; release APKs are signed locally.

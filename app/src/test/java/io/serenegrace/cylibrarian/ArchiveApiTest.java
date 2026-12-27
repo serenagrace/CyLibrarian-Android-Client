@@ -12,6 +12,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -111,6 +112,7 @@ public class ArchiveApiTest {
       api.login();
       String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       assertFalse(api.found(digest, "Tester"));
+      AtomicLong sent = new AtomicLong();
       assertTrue(
           api.upload(
               RuntimeEnvironment.getApplication().getContentResolver(),
@@ -118,7 +120,9 @@ public class ArchiveApiTest {
               "photo.jpg",
               "Tester",
               digest,
-              () -> true));
+              () -> true,
+              sent::set));
+      assertEquals(photo.length, sent.get());
       assertFalse(
           api.upload(
               RuntimeEnvironment.getApplication().getContentResolver(),
@@ -126,7 +130,8 @@ public class ArchiveApiTest {
               "photo.jpg",
               "Tester",
               digest,
-              () -> true));
+              () -> true,
+              bytes -> {}));
       RecordedRequest login = server.takeRequest(5, TimeUnit.SECONDS);
       RecordedRequest status = server.takeRequest(5, TimeUnit.SECONDS);
       RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);

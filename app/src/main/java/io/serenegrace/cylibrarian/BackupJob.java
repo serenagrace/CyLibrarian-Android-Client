@@ -12,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -31,7 +32,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class BackupJob extends JobService {
   private static final int JOB_ID = 19721;
   private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+  private static volatile boolean scanning;
+  private static long lastProgressUpdate;
+  private static String lastProgressPhase = "";
   private final ConcurrentHashMap<JobParameters, AtomicBoolean> running = new ConcurrentHashMap<>();
+
+  static boolean isScanning() {
+    return scanning;
+  }
 
   static boolean hasAccess(Context context) {
     String permission =
@@ -43,17 +51,33 @@ public final class BackupJob extends JobService {
 
   static void schedule(Context context, long delay) {
     JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+    long earliest = System.currentTimeMillis() + Math.max(0, delay);
     JobInfo info =
         new JobInfo.Builder(JOB_ID, new ComponentName(context, BackupJob.class))
             .setMinimumLatency(Math.max(0, delay))
             .setOverrideDeadline(Math.max(1000, delay + BackupPolicy.SCAN_INTERVAL))
             .setPersisted(true)
             .build();
-    scheduler.schedule(info);
+    Settings settings = new Settings(context);
+    if (scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS) {
+      settings.prefs.edit().putLong("next_scan_time", earliest).apply();
+    } else {
+      settings
+          .prefs
+          .edit()
+          .remove("next_scan_time")
+          .putString("status", "Android could not schedule the next scan.")
+          .apply();
+    }
   }
 
   static void cancel(Context context) {
     context.getSystemService(JobScheduler.class).cancel(JOB_ID);
+    new Settings(context).prefs.edit().remove("next_scan_time").apply();
+  }
+
+  static boolean isScheduled(Context context) {
+    return context.getSystemService(JobScheduler.class).getPendingJob(JOB_ID) != null;
   }
 
   @Override
@@ -64,6 +88,19 @@ public final class BackupJob extends JobService {
     EXECUTOR.execute(
         () -> {
           long next = BackupPolicy.SCAN_INTERVAL;
+          Settings settings = new Settings(this);
+          scanning = true;
+          lastProgressUpdate = 0;
+          lastProgressPhase = "";
+          settings
+              .prefs
+              .edit()
+              .putString("progress", "Starting scan...")
+              .putInt("progress_current", 0)
+              .putInt("progress_total", 0)
+              .putLong("progress_update", System.currentTimeMillis())
+              .remove("next_scan_time")
+              .apply();
           try {
             next = scan(stopped, revision);
           } catch (Exception error) {
@@ -71,16 +108,24 @@ public final class BackupJob extends JobService {
               String message = error.getMessage();
               if (message == null || !message.startsWith("Canalave returned HTTP "))
                 message = error.getClass().getSimpleName();
-              new Settings(this)
-                  .prefs
-                  .edit()
-                  .putString("status", "Backup error: " + message)
-                  .apply();
+              if (settings.prefs.getLong("revision", 0) == revision)
+                settings.prefs.edit().putString("status", "Backup error: " + message).apply();
             }
           } finally {
             running.remove(params);
+            if (stopped.get()
+                && !settings.prefs.getBoolean("paused", true)
+                && settings.prefs.getLong("revision", 0) == revision) {
+              settings
+                  .prefs
+                  .edit()
+                  .remove("next_scan_time")
+                  .putString("status", "Scan interrupted; Android will retry.")
+                  .apply();
+            }
+            scanning = false;
+            settings.prefs.edit().remove("progress").apply();
             jobFinished(params, false);
-            Settings settings = new Settings(this);
             if (!stopped.get()
                 && !settings.prefs.getBoolean("paused", true)
                 && settings.prefs.getLong("revision", 0) == revision) schedule(this, next);
@@ -233,13 +278,17 @@ public final class BackupJob extends JobService {
       return BackupPolicy.SCAN_INTERVAL;
     }
     long next = BackupPolicy.SCAN_INTERVAL;
-    int checked = 0, queued = 0, unsupported = 0;
+    int checked = 0, queued = 0, waiting = 0, unsupported = 0;
     ArchiveApi api = null;
+    ArrayList<Photo> photos = photos(albums);
+    int total = photos.size(), visited = 0;
     try (PhotoDatabase database = new PhotoDatabase(this)) {
-      for (Photo photo : photos(albums)) {
+      for (Photo photo : photos) {
         if (stopped.get()
             || settings.prefs.getBoolean("paused", true)
             || settings.prefs.getLong("revision", 0) != revision) break;
+        visited++;
+        showProgress(settings, revision, "Checking photos", visited, total, queued, waiting);
         long now = System.currentTimeMillis();
         PhotoDatabase.State state =
             database.observe(
@@ -265,6 +314,7 @@ public final class BackupJob extends JobService {
             BackupPolicy.due(
                 state.firstSeen, delay, origin.equals(state.checkedOrigin) ? state.checked : 0);
         if (due > now) {
+          if (state.checked == 0 || !origin.equals(state.checkedOrigin)) waiting++;
           next = Math.min(next, Math.max(1000, due - now));
           continue;
         }
@@ -278,6 +328,7 @@ public final class BackupJob extends JobService {
         if (!allowed(settings, photo, stopped, revision) || !unchanged(photo)) continue;
         if (state.digest != null && !state.digest.equals(hash)) {
           database.changedContent(photo.key(), hash, System.currentTimeMillis());
+          waiting++;
           next = Math.min(next, Math.max(1000, delay * 60_000L));
           continue;
         }
@@ -287,13 +338,31 @@ public final class BackupJob extends JobService {
         }
         if (!api.found(hash, contributor)) {
           if (!allowed(settings, photo, stopped, revision) || !unchanged(photo)) continue;
+          final int current = visited, queuedCount = queued, waitingCount = waiting;
+          final int[] percent = {-1};
+          showProgress(
+              settings, revision, "Uploading (0%)", current, total, queuedCount, waitingCount);
           if (api.upload(
               getContentResolver(),
               photo.uri(),
               photo.name,
               contributor,
               hash,
-              () -> allowed(settings, photo, stopped, revision))) {
+              () -> allowed(settings, photo, stopped, revision),
+              bytes -> {
+                int value = (int) Math.min(100, bytes * 100 / photo.size);
+                if (value != percent[0]) {
+                  percent[0] = value;
+                  showProgress(
+                      settings,
+                      revision,
+                      "Uploading (" + value + "%)",
+                      current,
+                      total,
+                      queuedCount,
+                      waitingCount);
+                }
+              })) {
             queued++;
           }
         }
@@ -312,10 +381,47 @@ public final class BackupJob extends JobService {
                   + checked
                   + " checked, "
                   + queued
-                  + " queued, "
+                  + " sent for approval, "
+                  + waiting
+                  + " waiting for delay, "
                   + unsupported
                   + " unsupported or over 100 MiB.")
           .apply();
     return next;
+  }
+
+  private static void showProgress(
+      Settings settings,
+      long revision,
+      String phase,
+      int current,
+      int total,
+      int queued,
+      int waiting) {
+    if (settings.prefs.getLong("revision", 0) != revision
+        || settings.prefs.getBoolean("paused", true)) return;
+    long now = SystemClock.elapsedRealtime();
+    String category = phase.startsWith("Uploading") ? "upload" : "scan";
+    if (category.equals(lastProgressPhase) && now - lastProgressUpdate < 250) return;
+    lastProgressPhase = category;
+    lastProgressUpdate = now;
+    settings
+        .prefs
+        .edit()
+        .putString(
+            "progress",
+            phase
+                + ": "
+                + current
+                + " of "
+                + total
+                + " photos\n"
+                + queued
+                + " sent for approval, "
+                + waiting
+                + " waiting for delay")
+        .putInt("progress_current", current)
+        .putInt("progress_total", total)
+        .apply();
   }
 }

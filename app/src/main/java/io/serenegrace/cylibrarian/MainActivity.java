@@ -2,23 +2,28 @@ package io.serenegrace.cylibrarian;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.text.InputType;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -31,8 +36,20 @@ public final class MainActivity extends Activity {
   private CheckBox paused, bypass;
   private LinearLayout albumList;
   private TextView status;
+  private TextView scheduleStatus;
+  private ProgressBar progress;
   private Set<String> selected;
   private int albumRequest;
+  private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
+      (preferences, key) -> {
+        if (key.equals("status")
+            || key.equals("progress")
+            || key.equals("progress_current")
+            || key.equals("progress_total")
+            || key.equals("progress_update")
+            || key.equals("next_scan_time")
+            || key.equals("paused")) updateStatus();
+      };
 
   @Override
   public void onCreate(Bundle state) {
@@ -56,6 +73,14 @@ public final class MainActivity extends Activity {
     layout.setPadding(padding, padding, padding, padding);
     scroll.addView(layout);
     setContentView(scroll);
+    label(layout, "Backup progress");
+    status = label(layout, "");
+    scheduleStatus = label(layout, "");
+    progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+    layout.addView(
+        progress,
+        new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     label(layout, "Canalave HTTPS address (IP or host, with optional port)");
     server =
         input(
@@ -78,7 +103,6 @@ public final class MainActivity extends Activity {
         checkbox(
             layout, "Portal uses password-free login", settings.prefs.getBoolean("bypass", false));
     paused = checkbox(layout, "Pause automatic uploads", settings.prefs.getBoolean("paused", true));
-    status = label(layout, "");
     Button permissions = new Button(this);
     permissions.setText(R.string.allow_photo_access);
     permissions.setOnClickListener(v -> requestPhotoAccess());
@@ -96,10 +120,51 @@ public final class MainActivity extends Activity {
   @Override
   public void onResume() {
     super.onResume();
-    if (status != null)
-      status.setText(
-          settings.prefs.getString("status", "Select albums and save settings to begin."));
+    settings.prefs.registerOnSharedPreferenceChangeListener(statusListener);
+    updateStatus();
     if (albumList != null) albums();
+  }
+
+  @Override
+  public void onPause() {
+    settings.prefs.unregisterOnSharedPreferenceChangeListener(statusListener);
+    super.onPause();
+  }
+
+  private void updateStatus() {
+    if (status == null) return;
+    boolean isPaused = settings.prefs.getBoolean("paused", true);
+    String last = settings.prefs.getString("status", "No completed scan yet.");
+    if (!isPaused && BackupJob.isScanning()) {
+      status.setText(settings.prefs.getString("progress", "Starting scan..."));
+      int total = settings.prefs.getInt("progress_total", 0);
+      progress.setVisibility(View.VISIBLE);
+      progress.setIndeterminate(total == 0);
+      if (total > 0) {
+        progress.setMax(total);
+        progress.setProgress(Math.max(0, settings.prefs.getInt("progress_current", 0) - 1));
+      }
+    } else {
+      progress.setVisibility(View.GONE);
+      status.setText((isPaused ? "Paused.\n" : "No scan running.\n") + last);
+    }
+    if (isPaused) {
+      scheduleStatus.setText("Background scheduling: paused.");
+    } else if (BackupJob.isScanning()) {
+      scheduleStatus.setText("Background scheduling: scan running.");
+    } else if (BackupJob.isScheduled(this)) {
+      long earliest = settings.prefs.getLong("next_scan_time", 0);
+      if (earliest == 0) {
+        scheduleStatus.setText("Background scheduling: scheduled; start time unknown.");
+      } else {
+        String date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(new Date(earliest));
+        scheduleStatus.setText(
+            "Background scheduling: earliest " + date + ". Android may delay the scan.");
+      }
+    } else {
+      scheduleStatus.setText("Background scheduling: no job scheduled.");
+    }
   }
 
   private TextView label(LinearLayout parent, String text) {

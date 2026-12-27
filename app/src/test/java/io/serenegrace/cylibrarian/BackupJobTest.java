@@ -12,12 +12,15 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.EditText;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -141,6 +144,7 @@ public class BackupJobTest {
 
     long next = (long) scan.invoke(job, new AtomicBoolean(), 0L);
     assertTrue(next > 590_000 && next <= 600_000);
+    assertTrue(settings.prefs.getString("status", "").contains("1 waiting for delay"));
     try (PhotoDatabase database = new PhotoDatabase(context)) {
       assertTrue(database.observe("external:7", 100, 1, 1, -1, 0).firstSeen > 0);
       database.getWritableDatabase().execSQL("UPDATE photos SET first_seen=0");
@@ -241,5 +245,68 @@ public class BackupJobTest {
     ((EditText) server.get(activity)).setText("not a valid host");
     save.invoke(activity);
     assertEquals("Enter a valid HTTPS address.", ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void progressUpdatesWhileOpenAndPauseShowsLastResult() throws Exception {
+    Context context = RuntimeEnvironment.getApplication();
+    Settings settings = new Settings(context);
+    settings.prefs.edit().clear().putBoolean("paused", false).commit();
+    Field scanning = BackupJob.class.getDeclaredField("scanning");
+    scanning.setAccessible(true);
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    Field statusField = MainActivity.class.getDeclaredField("status");
+    statusField.setAccessible(true);
+    TextView status = (TextView) statusField.get(activity);
+    Field progressField = MainActivity.class.getDeclaredField("progress");
+    progressField.setAccessible(true);
+    ProgressBar bar = (ProgressBar) progressField.get(activity);
+    try {
+      scanning.setBoolean(null, true);
+      settings
+          .prefs
+          .edit()
+          .putString("progress", "Uploading (50%): 3 of 7 photos")
+          .putInt("progress_current", 3)
+          .putInt("progress_total", 7)
+          .apply();
+      shadowOf(Looper.getMainLooper()).idle();
+      assertEquals("Uploading (50%): 3 of 7 photos", status.getText().toString());
+      assertEquals(7, bar.getMax());
+      assertEquals(2, bar.getProgress());
+      settings.prefs.edit().putString("status", "Last scan: 2 checked").apply();
+      settings.prefs.edit().putBoolean("paused", true).apply();
+      shadowOf(Looper.getMainLooper()).idle();
+      assertEquals("Paused.\nLast scan: 2 checked", status.getText().toString());
+      scanning.setBoolean(null, false);
+      settings.prefs.edit().putBoolean("paused", false).apply();
+      shadowOf(Looper.getMainLooper()).idle();
+      assertEquals("No scan running.\nLast scan: 2 checked", status.getText().toString());
+    } finally {
+      scanning.setBoolean(null, false);
+      activity.finish();
+    }
+  }
+
+  @Test
+  public void showsActualScheduledJobAndPause() throws Exception {
+    Context context = RuntimeEnvironment.getApplication();
+    Settings settings = new Settings(context);
+    settings.prefs.edit().clear().putBoolean("paused", false).commit();
+    BackupJob.cancel(context);
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    Field field = MainActivity.class.getDeclaredField("scheduleStatus");
+    field.setAccessible(true);
+    TextView schedule = (TextView) field.get(activity);
+    assertEquals("Background scheduling: no job scheduled.", schedule.getText().toString());
+    BackupJob.schedule(context, 60_000);
+    shadowOf(Looper.getMainLooper()).idle();
+    assertTrue(schedule.getText().toString().contains("earliest"));
+    assertTrue(schedule.getText().toString().contains("Android may delay"));
+    settings.prefs.edit().putBoolean("paused", true).apply();
+    BackupJob.cancel(context);
+    shadowOf(Looper.getMainLooper()).idle();
+    assertEquals("Background scheduling: paused.", schedule.getText().toString());
+    activity.finish();
   }
 }

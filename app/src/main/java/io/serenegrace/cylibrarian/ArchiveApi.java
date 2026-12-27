@@ -21,6 +21,10 @@ final class ArchiveApi {
     boolean allowed();
   }
 
+  interface TransferProgress {
+    void update(long bytes);
+  }
+
   private final String origin;
   private final String password;
   private final OkHttpClient client;
@@ -99,7 +103,8 @@ final class ArchiveApi {
       String name,
       String contributor,
       String digest,
-      Continue allowed)
+      Continue allowed,
+      TransferProgress progress)
       throws Exception {
     RequestBody body =
         new RequestBody() {
@@ -119,9 +124,12 @@ final class ArchiveApi {
               if (input == null) throw new IOException("Photo no longer available");
               byte[] buffer = new byte[65536];
               int n;
+              long sent = 0;
               while ((n = input.read(buffer)) != -1) {
                 if (!allowed.allowed()) throw new IOException("Backup paused");
                 sink.write(buffer, 0, n);
+                sent += n;
+                progress.update(sent);
               }
             }
           }
