@@ -50,6 +50,7 @@ public class BackupJobTest {
   public static final class Photos extends ContentProvider {
     boolean present = true;
     int count = 1;
+    int videoCount;
     int queries;
     File file;
 
@@ -63,10 +64,12 @@ public class BackupJobTest {
         Uri uri, String[] projection, String selection, String[] args, String sort) {
       queries++;
       MatrixCursor cursor = new MatrixCursor(projection);
+      boolean video = uri.getPath().contains("/video/");
+      if (video && videoCount == 0) return cursor;
       if (present) {
         int first = "8".equals(uri.getLastPathSegment()) ? 8 : 7;
         int end = "7".equals(uri.getLastPathSegment()) || "8".equals(uri.getLastPathSegment())
-            ? first + 1 : 7 + count;
+            ? first + 1 : 7 + (video ? videoCount : count);
         for (int id = first; id < end; id++) {
         Object[] values = new Object[projection.length];
         for (int i = 0; i < projection.length; i++) {
@@ -75,7 +78,7 @@ public class BackupJobTest {
               values[i] = (long) id;
               break;
             case MediaStore.Images.Media.DISPLAY_NAME:
-              values[i] = count == 1 ? "photo.jpg" : "photo" + id + ".jpg";
+              values[i] = video ? "clip.mp4" : count == 1 ? "photo.jpg" : "photo" + id + ".jpg";
               break;
             case MediaStore.Images.Media.BUCKET_ID:
               values[i] = "42";
@@ -125,12 +128,26 @@ public class BackupJobTest {
   }
 
   @Test
+  @Config(sdk = 33)
+  public void mediaPermissionsAreIndependent() {
+    Context context = RuntimeEnvironment.getApplication();
+    shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(
+        Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO);
+    assertFalse(BackupJob.hasAccess(context));
+    shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO);
+    assertTrue(BackupJob.hasAccess(context));
+    assertTrue(BackupJob.hasVideoAccess(context));
+    assertFalse(BackupJob.hasImageAccess(context));
+  }
+
+  @Test
   public void backgroundScanBatchesMultipleEligiblePhotosIntoOneArchive() throws Exception {
     Context context = RuntimeEnvironment.getApplication();
     shadowOf(RuntimeEnvironment.getApplication())
         .grantPermissions(Manifest.permission.READ_EXTERNAL_STORAGE);
     Photos provider = new Photos();
     provider.count = 2;
+    provider.videoCount = 1;
     ProviderInfo info = new ProviderInfo();
     info.authority = "media";
     provider.attachInfo(context, info);
@@ -141,6 +158,7 @@ public class BackupJobTest {
     try (MockWebServer server = new MockWebServer()) {
       server.enqueue(new MockResponse().setResponseCode(204)
           .addHeader("Set-Cookie", "__Secure-canalave=test; Path=/canalave; Secure"));
+      server.enqueue(new MockResponse().setBody("{\"found\":false}"));
       server.enqueue(new MockResponse().setBody("{\"found\":false}"));
       server.enqueue(new MockResponse().setBody("{\"found\":false}"));
       server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":true}"));
@@ -154,8 +172,9 @@ public class BackupJobTest {
           "scan", AtomicBoolean.class, long.class, boolean.class);
       scan.setAccessible(true);
       scan.invoke(job, new AtomicBoolean(), 0L, false);
-      assertTrue(settings.prefs.getString("status", "").contains("2 queued for ingest"));
+      assertTrue(settings.prefs.getString("status", "").contains("3 queued for ingest"));
       assertEquals("/canalave/api/login", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+      assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
       assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
       assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
       okhttp3.mockwebserver.RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);
@@ -166,6 +185,8 @@ public class BackupJobTest {
         assertEquals("photo7.jpg", tar.getNextEntry().getName());
         assertEquals(100, tar.readAllBytes().length);
         assertEquals("photo8.jpg", tar.getNextEntry().getName());
+        assertEquals(100, tar.readAllBytes().length);
+        assertEquals("clip.mp4", tar.getNextEntry().getName());
         assertEquals(100, tar.readAllBytes().length);
         assertNull(tar.getNextEntry());
       }
@@ -180,6 +201,7 @@ public class BackupJobTest {
     shadowOf(RuntimeEnvironment.getApplication())
         .grantPermissions(Manifest.permission.READ_EXTERNAL_STORAGE);
     Photos provider = new Photos();
+    provider.videoCount = 1;
     ProviderInfo info = new ProviderInfo();
     info.authority = "media";
     provider.attachInfo(context, info);
@@ -204,9 +226,10 @@ public class BackupJobTest {
 
     long next = (long) scan.invoke(job, new AtomicBoolean(), 0L, false);
     assertEquals(BackupPolicy.SCAN_INTERVAL, next);
-    assertTrue(settings.prefs.getString("status", "").contains("1 waiting for delay"));
+    assertTrue(settings.prefs.getString("status", "").contains("2 waiting for delay"));
     try (PhotoDatabase database = new PhotoDatabase(context)) {
       assertTrue(database.observe("external:7", 100, 1, 1, -1, 0).firstSeen > 0);
+      assertTrue(database.observe("external:video:7", 100, 1, 1, -1, 0).firstSeen > 0);
       database.getWritableDatabase().execSQL("UPDATE photos SET first_seen=0");
     }
     byte[] changed = new byte[100];

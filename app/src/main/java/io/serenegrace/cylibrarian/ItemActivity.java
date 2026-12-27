@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
+import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Bitmap;
@@ -17,11 +18,13 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.MimeTypeMap;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.PopupWindow;
@@ -37,6 +40,7 @@ import java.io.OutputStream;
 import java.util.UUID;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import okhttp3.Response;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -46,12 +50,15 @@ public final class ItemActivity extends Activity {
   private String id, kind, date;
   private JSONObject item;
   private JSONArray collections;
-  private LinearLayout body, bar;
+  private LinearLayout body, bar, actions;
   private TextView heading;
-  private Button star;
+  private ImageButton star, overflow;
   private ImageView image;
   private VideoView video;
   private boolean favorite, archived;
+  private BrowseNavigator navigator;
+  private int browsePosition = -1, loadRevision, activeActions;
+  private boolean navigationPending;
 
   private JSONObject mutate(String operation, JSONObject arguments) throws Exception {
     runOnUiThread(() -> setResult(RESULT_OK));
@@ -66,11 +73,26 @@ public final class ItemActivity extends Activity {
     id = getIntent().getStringExtra("id");
     kind = getIntent().getStringExtra("kind");
     date = getIntent().getStringExtra("date");
+    if (state != null) {
+      id = state.getString("viewer_id", id);
+      date = state.getString("viewer_date", date);
+    }
     if (id == null || kind == null) {
       finish();
       return;
     }
     session = new ArchiveSession(this);
+    String browseArguments = getIntent().getStringExtra("browse_arguments");
+    if ("media".equals(kind) && browseArguments != null) {
+      browsePosition = state == null ? getIntent().getIntExtra("browse_position", -1)
+          : state.getInt("viewer_position", -1);
+      try {
+        navigator = new BrowseNavigator(browseArguments, getIntent().getIntExtra("browse_total", 0),
+            getIntent().getStringExtra("browse_nearby"));
+      } catch (Exception ignored) {
+        browsePosition = -1;
+      }
+    }
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setBackgroundColor(Color.BLACK);
@@ -82,30 +104,28 @@ public final class ItemActivity extends Activity {
     bar = new LinearLayout(this);
     bar.setGravity(Gravity.CENTER_VERTICAL);
     root.addView(bar, new LinearLayout.LayoutParams(-1, dp(56)));
-    Button back = flat("Back");
+    ImageButton back = icon(R.drawable.ic_back, "Back");
     back.setOnClickListener(v -> finish());
     bar.addView(back);
+    View spacer = new View(this);
+    bar.addView(spacer, new LinearLayout.LayoutParams(dp(48), dp(48)));
     heading = new TextView(this);
     heading.setTextColor(Color.WHITE);
     heading.setGravity(Gravity.CENTER);
     heading.setTextSize(17);
     heading.setText(date == null ? "" : date);
     bar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-    star = flat("\u2606");
-    star.setTextSize(24);
-    star.setContentDescription("Add to favorites");
+    star = icon(R.drawable.ic_star_outline, "Add to favorites");
     star.setOnClickListener(v -> systemChange("favorites", !favorite));
     bar.addView(star);
-    Button overflow = flat("\u22ee");
-    overflow.setTextSize(26);
-    overflow.setContentDescription("Item options");
+    overflow = icon(R.drawable.ic_more, "Item options");
     overflow.setOnClickListener(this::menu);
     bar.addView(overflow);
     body = new LinearLayout(this);
     body.setOrientation(LinearLayout.VERTICAL);
     body.setGravity(Gravity.CENTER);
     root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-    LinearLayout actions = new LinearLayout(this);
+    actions = new LinearLayout(this);
     actions.setGravity(Gravity.CENTER);
     root.addView(actions);
     action(actions, "Copy", R.drawable.ic_copy, this::copy);
@@ -115,10 +135,18 @@ public final class ItemActivity extends Activity {
     if ("text".equals(kind)) {
       actions.getChildAt(0).setVisibility(View.GONE);
       actions.getChildAt(1).setVisibility(View.GONE);
-      star.setVisibility(View.GONE);
+      star.setVisibility(View.INVISIBLE);
     }
     setContentView(root);
+    updateActionState();
     load();
+  }
+
+  @Override protected void onSaveInstanceState(Bundle state) {
+    state.putString("viewer_id", id);
+    state.putString("viewer_date", date);
+    state.putInt("viewer_position", browsePosition);
+    super.onSaveInstanceState(state);
   }
 
   private int dp(float value) {
@@ -134,6 +162,18 @@ public final class ItemActivity extends Activity {
     return button;
   }
 
+  private ImageButton icon(int resource, String description) {
+    ImageButton button = new ImageButton(this);
+    button.setImageResource(resource);
+    button.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+    button.setScaleType(ImageView.ScaleType.CENTER);
+    button.setPadding(0, 0, 0, 0);
+    button.setBackgroundColor(Color.TRANSPARENT);
+    button.setContentDescription(description);
+    button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+    return button;
+  }
+
   private void action(LinearLayout parent, String text, int icon, Runnable click) {
     Button button = flat(text);
     button.setTextSize(12);
@@ -144,21 +184,24 @@ public final class ItemActivity extends Activity {
   }
 
   private void load() {
+    String itemId = id;
+    int expected = ++loadRevision;
     session.run(() -> {
-      JSONObject loaded = session.call("item", ArchiveSession.args("item_id", id,
+      JSONObject loaded = session.call("item", ArchiveSession.args("item_id", itemId,
           "include_nsfw", session.nsfw()));
       if (!loaded.optBoolean("found")) throw new IOException("Item not found.");
-      JSONObject groups = session.call("collections", ArchiveSession.args("item_id", id,
+      JSONObject groups = session.call("collections", ArchiveSession.args("item_id", itemId,
           "item_kind", kind, "include_nsfw", session.nsfw()));
       return new JSONObject().put("item", loaded).put("collections", groups.optJSONArray("collections"));
     }, result -> {
+      if (expected != loadRevision || !itemId.equals(id)) return;
       item = result.optJSONObject("item");
       collections = result.optJSONArray("collections");
       favorite = hasRole("favorites");
       archived = hasRole("archive");
-      star.setText(favorite ? "\u2605" : "\u2606");
+      star.setImageResource(favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
       star.setContentDescription(favorite ? "Remove from favorites" : "Add to favorites");
-      String shownDate = item.optString("date", date == null ? "" : date);
+      String shownDate = date == null || date.isEmpty() ? item.optString("date", "") : date;
       heading.setText(shownDate);
       if (video != null) {
         video.stopPlayback();
@@ -168,26 +211,109 @@ public final class ItemActivity extends Activity {
       if ("text".equals(kind)) readText();
       else if (isVideo(item.optString("name", ""))) playVideo();
       else {
-        image = new ZoomImageView(this);
+        ZoomImageView viewer = new ZoomImageView(this);
+        viewer.setSwipeListener(this::navigate);
+        image = viewer;
         image.setContentDescription(item.optString("name", "Photo"));
         body.addView(image, new LinearLayout.LayoutParams(-1, -1));
         session.preview(image, id, false);
         loadFullImage(image, id);
       }
+      updateActionState();
+    }, error -> {
+      if (expected != loadRevision || !itemId.equals(id)) return;
+      updateActionState();
+      session.reportFailure(error);
     });
   }
 
-  private boolean isVideo(String name) {
+  private <T> void runAction(ArchiveSession.Work<T> work, Consumer<T> success) {
+    activeActions++;
+    updateActionState();
+    session.run(work, result -> {
+      activeActions--;
+      updateActionState();
+      success.accept(result);
+    }, error -> {
+      activeActions--;
+      updateActionState();
+      session.reportFailure(error);
+    });
+  }
+
+  private void updateActionState() {
+    if (star == null || actions == null) return;
+    boolean enabled = item != null && !navigationPending && activeActions == 0;
+    star.setEnabled(enabled);
+    overflow.setEnabled(enabled);
+    for (int i = 0; i < actions.getChildCount(); i++) actions.getChildAt(i).setEnabled(enabled);
+  }
+
+  private void navigate(int direction) {
+    if (navigator == null || browsePosition < 0 || navigationPending || activeActions > 0) return;
+    int currentPosition = browsePosition;
+    String currentId = id;
+    navigationPending = true;
+    updateActionState();
+    session.run(() -> navigator.neighbor(session, currentPosition, currentId, direction), next -> {
+      navigationPending = false;
+      if (next != null) {
+        browsePosition = currentPosition + direction;
+        id = next.optString("id");
+        date = next.optString("date", "");
+        item = null;
+        collections = null;
+        image = null;
+        if (video != null) {
+          video.stopPlayback();
+          video = null;
+        }
+        heading.setText(date);
+        body.removeAllViews();
+        load();
+      }
+      updateActionState();
+    }, error -> {
+      navigationPending = false;
+      updateActionState();
+      session.reportFailure(error);
+    });
+  }
+
+  static boolean isVideo(String name) {
     return name.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|m4v|mov|webm|mkv|avi|mpg|mpeg|3gp|mts|m2ts|wmv)$");
   }
 
   private void playVideo() {
     VideoView playerView = new VideoView(this);
+    String itemId = id;
     video = playerView;
-    body.addView(playerView, new LinearLayout.LayoutParams(-1, -1));
     MediaController controls = new MediaController(this);
     controls.setAnchorView(playerView);
     playerView.setMediaController(controls);
+    playerView.setOnTouchListener(new View.OnTouchListener() {
+      float x, y;
+      boolean multiTouch;
+      @Override public boolean onTouch(View view, MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+          x = event.getX();
+          y = event.getY();
+          multiTouch = false;
+        } else if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) multiTouch = true;
+        else if (event.getActionMasked() == MotionEvent.ACTION_UP && !multiTouch) {
+          float dx = event.getX() - x, dy = event.getY() - y;
+          if (navigator != null && Math.abs(dx) >= dp(64) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+            navigate(dx < 0 ? 1 : -1);
+            return true;
+          }
+          view.performClick();
+          if (controls.isShowing()) controls.hide();
+          else controls.show();
+        }
+        return true;
+      }
+    });
+    body.addView(playerView, new LinearLayout.LayoutParams(-1, -1));
     playerView.setOnErrorListener((player, what, extra) -> {
       toast("Could not play this video.");
       return true;
@@ -195,7 +321,7 @@ public final class ItemActivity extends Activity {
     session.run(() -> {
       ArchiveApi api = session.api();
       Map<String, String> headers = api.mediaHeaders();
-      return new VideoSource(Uri.parse(api.mediaUrl(id, session.nsfw())), headers);
+      return new VideoSource(Uri.parse(api.mediaUrl(itemId, session.nsfw())), headers);
     }, source -> {
       if (video != playerView) return;
       playerView.setOnPreparedListener(player -> playerView.start());
@@ -273,7 +399,7 @@ public final class ItemActivity extends Activity {
   }
 
   private void changeCollection(JSONObject collection, boolean add) {
-    session.run(() -> mutate("collection-change", ArchiveSession.args(
+    runAction(() -> mutate("collection-change", ArchiveSession.args(
         "collection_id", collection.optString("id"), "item_id", id, "add", add,
         "include_nsfw", session.nsfw(), "item_kind", kind)), result -> {
           if (!result.optBoolean("found")) toast("Could not change collection.");
@@ -340,7 +466,7 @@ public final class ItemActivity extends Activity {
       Button remove = flat("Remove " + tag);
       remove.setOnClickListener(v -> {
         dialog.dismiss();
-        session.run(() -> mutate("tag-remove", ArchiveSession.args("item_id", id,
+        runAction(() -> mutate("tag-remove", ArchiveSession.args("item_id", id,
             "tag_name", tag, "include_nsfw", session.nsfw())), result -> load());
       });
       list.addView(remove);
@@ -348,7 +474,7 @@ public final class ItemActivity extends Activity {
     Button add = flat("Add tags");
     add.setOnClickListener(v -> {
       dialog.dismiss();
-      prompt("Tags (comma separated)", value -> session.run(() -> mutate("tag",
+      prompt("Tags (comma separated)", value -> runAction(() -> mutate("tag",
           ArchiveSession.args("item_id", id, "tag_name", value,
               "include_nsfw", session.nsfw())), result -> {
                 if (!result.optBoolean("found")) toast("Could not add tags.");
@@ -390,12 +516,12 @@ public final class ItemActivity extends Activity {
 
   private void series() {
     if (item.optBoolean("is_series")) {
-      session.run(() -> session.call("series-get", ArchiveSession.args("series_id", id,
+      runAction(() -> session.call("series-get", ArchiveSession.args("series_id", id,
           "include_nsfw", session.nsfw())), this::seriesControls);
     } else {
       new AlertDialog.Builder(this).setTitle("Series")
           .setItems(new String[] {"Create series", "Add to series"}, (dialog, which) -> {
-            if (which == 0) session.run(() -> mutate("series-create", ArchiveSession.args(
+            if (which == 0) runAction(() -> mutate("series-create", ArchiveSession.args(
                 "item_id", id, "include_nsfw", session.nsfw())), result -> {
                   if (result.optBoolean("found")) {
                     id = result.optString("series_id");
@@ -408,7 +534,7 @@ public final class ItemActivity extends Activity {
   }
 
   private void chooseSeries(int offset) {
-    session.run(() -> session.call("series-list", ArchiveSession.args("offset", offset,
+    runAction(() -> session.call("series-list", ArchiveSession.args("offset", offset,
         "item_kind", kind, "include_nsfw", session.nsfw())), result -> {
           JSONArray entries = result.optJSONArray("items");
           int size = entries == null ? 0 : entries.length();
@@ -418,7 +544,7 @@ public final class ItemActivity extends Activity {
           if (names.length == 0) { toast("No editable series."); return; }
           new AlertDialog.Builder(this).setTitle("Add to series").setItems(names, (d, which) -> {
             if (which == size) chooseSeries(offset + 30);
-            else session.run(() -> mutate("series-add", ArchiveSession.args("series_id",
+            else runAction(() -> mutate("series-add", ArchiveSession.args("series_id",
                 entries.optJSONObject(which).optString("id"), "item_id", id,
                 "include_nsfw", session.nsfw())), response -> {
                   if (response.optBoolean("found")) finish();
@@ -442,7 +568,7 @@ public final class ItemActivity extends Activity {
         JSONObject entry = pages.optJSONObject(which);
         new AlertDialog.Builder(this).setTitle(entry.optString("name"))
             .setItems(new String[] {"Move earlier", "Move later", "Remove page"}, (d, choice) -> {
-              if (choice == 2) session.run(() -> mutate("series-remove", ArchiveSession.args(
+              if (choice == 2) runAction(() -> mutate("series-remove", ArchiveSession.args(
                   "series_id", id, "item_id", entry.optString("id"),
                   "include_nsfw", session.nsfw())), result -> load());
               else {
@@ -451,16 +577,16 @@ public final class ItemActivity extends Activity {
                 JSONArray ids = new JSONArray();
                 for (int i = 0; i < pages.length(); i++)
                   ids.put(pages.optJSONObject(i == which ? other : i == other ? which : i).optString("id"));
-                session.run(() -> mutate("series-reorder", ArchiveSession.args(
+                runAction(() -> mutate("series-reorder", ArchiveSession.args(
                     "series_id", id, "item_ids", ids, "include_nsfw", session.nsfw())), result -> load());
               }
             }).show();
       } else if (which == pages.length()) {
-        session.run(() -> mutate("series-complete", ArchiveSession.args("series_id", id,
+        runAction(() -> mutate("series-complete", ArchiveSession.args("series_id", id,
             "complete", !data.optBoolean("complete"), "include_nsfw", session.nsfw())), result -> load());
       } else new AlertDialog.Builder(this).setMessage("Dissolve this series? Pages remain.")
           .setNegativeButton("Cancel", null).setPositiveButton("Dissolve", (d, w) ->
-              session.run(() -> mutate("series-dissolve", ArchiveSession.args("series_id", id,
+              runAction(() -> mutate("series-dissolve", ArchiveSession.args("series_id", id,
                   "confirmed", true, "include_nsfw", session.nsfw())), result -> finish())).show();
     }).setNegativeButton("Close", null).show();
   }
@@ -498,7 +624,7 @@ public final class ItemActivity extends Activity {
   private void trash() {
     new AlertDialog.Builder(this).setMessage("Move this item to Trash?")
         .setNegativeButton("Cancel", null).setPositiveButton("Move", (d, w) ->
-            session.run(() -> mutate("item-trash", ArchiveSession.args("item_id", id,
+            runAction(() -> mutate("item-trash", ArchiveSession.args("item_id", id,
                 "include_nsfw", session.nsfw())), result -> {
                   if (result.optBoolean("found")) finish();
                   else toast("Cannot move this item; check its collections and series.");
@@ -507,7 +633,7 @@ public final class ItemActivity extends Activity {
 
   private void copy() {
     if (item == null) return;
-    session.run(() -> {
+    runAction(() -> {
       String name = item.optString("name", "image.jpg");
       String extension = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "jpg";
       if (!extension.matches("[a-z0-9]{1,10}")) extension = "jpg";
@@ -535,7 +661,7 @@ public final class ItemActivity extends Activity {
       requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
       return;
     }
-    session.run(() -> {
+    runAction(() -> {
       String name = item.optString("name", "canalave-image.jpg").replace("/", "_");
       try (Response response = session.api().media(id, session.nsfw(), false, false)) {
         String mime = response.header("Content-Type", "image/jpeg").split(";")[0];

@@ -39,6 +39,7 @@ final class ArchiveSession {
   private final ExecutorService imageExecutor = Executors.newFixedThreadPool(3);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Settings settings;
+  private final PreviewDiskCache diskPreviews;
   private final LruCache<String, Bitmap> previews = new LruCache<>(
       (int) Math.min(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
     @Override
@@ -54,6 +55,7 @@ final class ArchiveSession {
   ArchiveSession(Activity activity) {
     this.activity = activity;
     settings = new Settings(activity);
+    diskPreviews = new PreviewDiskCache(activity.getCacheDir());
   }
 
   synchronized ArchiveApi api() throws Exception {
@@ -180,13 +182,33 @@ final class ArchiveSession {
     waiting.add(new WeakReference<>(image));
     loadingPreviews.put(key, waiting);
     run(imageExecutor, () -> {
-      try (Response response = api().media(id, includeNsfw, true, trash)) {
-        if (response.body() == null) throw new IOException("Empty preview");
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inSampleSize = 2;
-        Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream(), null, options);
-        if (bitmap != null) previews.put(key, bitmap);
-        return bitmap;
+      ArchiveApi archive = api();
+      String diskKey = archive.origin() + "\n" + key;
+      Bitmap saved = diskPreviews.get(diskKey);
+      if (saved != null) {
+        synchronized (previews) {
+          if (!closed) previews.put(key, saved);
+        }
+        return saved;
+      }
+      for (int attempt = 0; ; attempt++) {
+        try (Response response = archive.media(id, includeNsfw, true, trash)) {
+          if (response.body() == null) throw new IOException("Empty preview");
+          BitmapFactory.Options options = new BitmapFactory.Options();
+          options.inSampleSize = 2;
+          Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream(), null, options);
+          if (bitmap == null) throw new IOException("Could not decode preview");
+          synchronized (previews) {
+            if (!closed) previews.put(key, bitmap);
+          }
+          if (!closed) diskPreviews.put(diskKey, bitmap);
+          return bitmap;
+        } catch (IOException error) {
+          boolean decode = "Could not decode preview".equals(error.getMessage())
+              || "Empty preview".equals(error.getMessage());
+          if (closed || attempt >= 2 || (!decode && !connectionFailure(error))) throw error;
+          Thread.sleep(attempt == 0 ? 300 : 1000);
+        }
       }
     }, bitmap -> {
       ArrayList<WeakReference<ImageView>> targets = loadingPreviews.remove(key);
@@ -194,14 +216,25 @@ final class ArchiveSession {
         ImageView target = reference.get();
         if (target != null && key.equals(target.getTag())) target.setImageBitmap(bitmap);
       }
-    }, ignored -> loadingPreviews.remove(key));
+    }, ignored -> {
+      ArrayList<WeakReference<ImageView>> targets = loadingPreviews.remove(key);
+      if (targets != null) for (WeakReference<ImageView> reference : targets) {
+        ImageView target = reference.get();
+        if (target != null && key.equals(target.getTag())) {
+          target.setImageResource(R.drawable.ic_preview_unavailable);
+          target.setContentDescription(target.getContentDescription() + " - preview unavailable");
+        }
+      }
+    });
   }
 
   void close() {
     closed = true;
     executor.shutdownNow();
     imageExecutor.shutdownNow();
-    previews.evictAll();
+    synchronized (previews) {
+      previews.evictAll();
+    }
     loadingPreviews.clear();
   }
 }

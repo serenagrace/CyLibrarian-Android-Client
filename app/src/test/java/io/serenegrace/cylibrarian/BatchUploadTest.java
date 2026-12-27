@@ -43,6 +43,10 @@ public class BatchUploadTest {
     groups = BatchUpload.partition(Arrays.asList(item(1024L * 1024 * 1024),
         item(1024L * 1024 * 1024)), BatchUpload.MAX_BYTES - 32L * 1024 * 1024);
     assertEquals(2, groups.size());
+    groups = BatchUpload.partition(java.util.Collections.nCopies(300, item(1)), Long.MAX_VALUE);
+    assertEquals(2, groups.size());
+    assertEquals(256, groups.get(0).size());
+    assertEquals(44, groups.get(1).size());
   }
 
   @Test

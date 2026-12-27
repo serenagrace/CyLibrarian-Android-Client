@@ -27,6 +27,16 @@ final class IngestStatus {
     return result.length() == 0 ? "0s" : result.toString();
   }
 
+  private static String timing(JSONObject data, String key, String emptyReason) {
+    return data.has(key) && data.isNull(key) ? emptyReason : duration(data, key);
+  }
+
+  private static String remoteTiming(JSONObject data) {
+    if (data.isNull("average_seconds") && data.optInt("untimed_files") > 0)
+      return "No timing reported; update the worker";
+    return timing(data, "average_seconds", "No timed completions this uptime");
+  }
+
   static String size(JSONObject data, String key) {
     if (data.isNull(key)) return "Calculating or unavailable";
     double bytes = data.optDouble(key);
@@ -62,16 +72,17 @@ final class IngestStatus {
     out.append("\nFiles analyzed or skipped: ").append(data.optString("processed_files", "Unavailable"));
     out.append("\nArchived files (including Trash): ").append(data.optString("archived_files", "Unavailable"));
     out.append("\nCanalave disk usage: ").append(size(data, "disk_usage_bytes"));
-    out.append("\nAnalysis queue ETA: ").append(duration(data, "analysis_eta_seconds"))
+    out.append("\nAnalysis queue ETA: ").append(timing(data, "analysis_eta_seconds",
+        data.optString("analysis_eta_reason", "Unavailable")))
         .append(" (current queue only; excludes future imports)");
     out.append("\nActive ingest time since startup: ").append(duration(data, "active_seconds"));
-    out.append("\nAverage analysis time: ").append(duration(data, "average_analysis_seconds"));
+    out.append("\nAverage analysis time: ").append(timing(data, "average_analysis_seconds", "No timed analysis samples"));
     out.append("\nAverage local processing time this uptime: ")
-        .append(duration(data, "average_ingest_uptime_seconds"));
+        .append(timing(data, "average_ingest_uptime_seconds", "No timed local completions this uptime"));
     JSONObject remote = data.optJSONObject("remote_worker_statistics");
     if (remote != null) {
       out.append("\nRemote analyses this uptime: ").append(remote.optInt("files_processed"))
-          .append("; average time: ").append(duration(remote, "average_seconds"));
+          .append("; average time: ").append(remoteTiming(remote));
       JSONArray workers = remote.optJSONArray("workers");
       if (workers != null) for (int i = 0; i < workers.length(); i++) {
         JSONObject worker = workers.optJSONObject(i);
@@ -79,7 +90,7 @@ final class IngestStatus {
         String id = worker.optString("id");
         out.append("\nWorker ").append(id.substring(0, Math.min(8, id.length())))
             .append(": ").append(worker.optInt("files_processed"))
-            .append(" files; average time: ").append(duration(worker, "average_seconds"));
+            .append(" files; average time: ").append(remoteTiming(worker));
       }
     }
     recent(out, data.optJSONArray("recent_jobs"), "Recent inbox jobs:", true);

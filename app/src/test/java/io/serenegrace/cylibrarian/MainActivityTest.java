@@ -1,5 +1,6 @@
 package io.serenegrace.cylibrarian;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
@@ -119,7 +120,7 @@ public class MainActivityTest {
   public void toolbarUsesCenteredWhiteIconsOnSolidBackground() {
     MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
     View root = activity.findViewById(android.R.id.content);
-    for (String description : new String[] {"Open navigation", "Filter", "Search", "Upload photos"}) {
+    for (String description : new String[] {"Open navigation", "Filter", "Search", "Upload photos and videos"}) {
       ImageButton button = (ImageButton) find(root, description, true);
       assertNotNull(button);
       assertEquals(ImageView.ScaleType.CENTER, button.getScaleType());
@@ -131,15 +132,15 @@ public class MainActivityTest {
     assertNotNull(find(root, "Canalave", false));
     activity.showPage("Text / Browse");
     assertNotNull(find(root, "Canalave", false));
-    assertEquals(View.GONE, find(root, "Upload photos", true).getVisibility());
+    assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
     activity.showPage("Photos / Archive");
-    assertEquals(View.GONE, find(root, "Upload photos", true).getVisibility());
+    assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
     activity.showPage("Review / Pending");
-    assertEquals(View.GONE, find(root, "Upload photos", true).getVisibility());
+    assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
     activity.showPage("Ingest");
-    assertEquals(View.GONE, find(root, "Upload photos", true).getVisibility());
+    assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
     activity.showPage("Photos / Browse");
-    assertEquals(View.VISIBLE, find(root, "Upload photos", true).getVisibility());
+    assertEquals(View.VISIBLE, find(root, "Upload photos and videos", true).getVisibility());
   }
 
   @Test
@@ -179,6 +180,8 @@ public class MainActivityTest {
     TextView ingest = (TextView) find(root, "Ingest", false);
     TextView settings = (TextView) find(root, "Settings", false);
     TextView review = (TextView) find(root, "Review", false);
+    TextView media = (TextView) find(root, "Media", false);
+    TextView text = (TextView) find(root, "Text", false);
     assertNotNull(ingest);
     assertNotNull(settings);
     assertNotNull(review);
@@ -191,8 +194,14 @@ public class MainActivityTest {
     assertNotNull(ingest.getCompoundDrawables()[0]);
     assertNotNull(settings.getCompoundDrawables()[0]);
     assertNotNull(review.getCompoundDrawables()[0]);
+    assertEquals("Media, expanded", media.getContentDescription());
+    assertTrue(find(root, "Browse", false).isSelected());
+    text.performClick();
+    assertEquals("Media, collapsed", media.getContentDescription());
+    assertEquals("Text, expanded", text.getContentDescription());
     assertEquals("Review, collapsed", review.getContentDescription());
     review.performClick();
+    assertEquals("Text, collapsed", text.getContentDescription());
     assertEquals("Review, expanded", review.getContentDescription());
     assertNotNull(find(root, "Suggested Deletions", false));
     assertSame(ingest, drawer.getChildAt(1));
@@ -215,7 +224,7 @@ public class MainActivityTest {
     try {
       root = controller.get().findViewById(android.R.id.content);
       assertNotNull(find(root, "Ingest", false));
-      assertEquals(View.GONE, find(root, "Upload photos", true).getVisibility());
+      assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
     } finally {
       controller.pause().stop().destroy();
     }
@@ -249,7 +258,7 @@ public class MainActivityTest {
   public void addButtonOffersDevicePickerOrUrl() {
     MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
     View root = activity.findViewById(android.R.id.content);
-    find(root, "Upload photos", true).performClick();
+    find(root, "Upload photos and videos", true).performClick();
     android.app.AlertDialog dialog =
         (android.app.AlertDialog) ShadowAlertDialog.getLatestAlertDialog();
     assertEquals("From device", dialog.getListView().getAdapter().getItem(0));
@@ -257,7 +266,9 @@ public class MainActivityTest {
     dialog.getListView().performItemClick(dialog.getListView().getChildAt(0), 0, 0);
     android.content.Intent intent = org.robolectric.Shadows.shadowOf(activity).getNextStartedActivityForResult().intent;
     assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, intent.getAction());
-    assertEquals("image/*", intent.getType());
+    assertEquals("*/*", intent.getType());
+    assertArrayEquals(new String[] {"image/*", "video/*"},
+        intent.getStringArrayExtra(android.content.Intent.EXTRA_MIME_TYPES));
     assertTrue(intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, false));
   }
 }
