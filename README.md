@@ -1,20 +1,23 @@
 # CyLibrarian Android
 
-Current app version: **v0.0.3**.
+Current app version: **v1.0.0**.
 
-Back up selected photo albums to Canalave over its private HTTPS portal.
+Browse photos and texts and back up selected photo albums to Canalave over its
+private HTTPS portal.
 The existing WireGuard connection can provide network access; the app does not
-configure the VPN. Video is not included.
+configure the VPN. Settings links to the official WireGuard app on Google Play;
+configure a tunnel separately. Video backup is not included.
 
 ## Requirements
 
 - Android 8.0 or later, with access to all photos.
-- A CyLibrarian server with the mobile backup endpoints in
+- CyLibrarian 2.3 or later for browsing and review, and 2.3.1 or later for photo
+  backup. Photo backup uses the mobile backup endpoints in
   `serenagrace/CyLibrarian` and its private portal enabled.
 - The portal HTTPS address must match `canalave.portal_origin` and its
   certificate. An IP address requires a certificate valid for that IP.
   Android system and user-installed CA certificates are trusted.
-- Any reverse proxy must permit request bodies up to 100 MiB and allow time for
+- Any reverse proxy must permit request bodies up to 2 GiB and allow time for
   uploads. The server rejects larger files. Review proxy configuration before
   changing it; this project does not modify or restart deployed services.
 
@@ -30,26 +33,71 @@ contributor, and portal password. Select the albums to include. The app starts
 paused; clear **Pause automatic uploads** and save to start. For a portal with
 password-free login, select that option instead of entering a password.
 
+The navigation drawer opens Photos, Text, Ingest, Review, and Settings. Browse
+supports search, filters, and a draggable date rail.
+The current date and timeline handle appear while scrolling; drag the handle to
+show the other dates and jump through the gallery. Swiping photos normally does
+not activate the timeline.
+
+The image viewer provides
+Favorites, Archive, metadata, collections, Trash, download, and clipboard actions.
+Faces groups similar detected faces, including unnamed people. Open a group to
+review its photos, name it, or merge it into another person.
+The app's native layouts are independent of the web portal. Settings controls
+appearance, certificate settings, and update checks; NSFW visibility is available
+only in developer mode. Light/dark appearance and accent colors are independent:
+the system accent option uses Android's dynamic palette on Android 12 and newer,
+and falls back to Canalave colors on older versions. Downloads appear in the
+Canalave album.
+
+On Photos / Browse, **+** submits one or more selected device photos, or a URL.
+Manual device uploads start immediately, including when automatic backup is
+paused. Photos are queued without approval; duplicate photos gain the selected
+contributor. Keep the app open until the upload result appears. URL submissions
+use Canalave's existing URL ingest: unsupported URLs are recorded for later, not
+automatically captured.
+
+To update without losing settings, install a release APK with the same package ID
+and signing key as the installed app. A debug APK or an APK signed with another
+key cannot update that installation. Android asks for permission and confirmation
+before installing an update.
+
 The progress display updates while the app is open. It shows the current scan,
-upload progress, and counts sent for approval or waiting for the delay. Between
+upload progress, and counts queued for ingest or waiting for the delay. Between
 scans it shows the last scan result or error, the Android job's scheduling state,
 and its estimated earliest start. Android may delay scheduled work. Upload
-progress reports bytes sent by the app; the server must still accept the photo
-into its approval queue.
+progress reports bytes sent by the app; the server must still accept the upload.
+The Ingest view separately shows this device's active upload progress, not server
+ingest or analysis progress.
 
 The delay starts after the app discovers and reads a photo. Modified photos restart
-the delay; deleted photos are not uploaded. Android schedules background scans,
-so discovery and upload may occur later than the configured delay, especially
-under Samsung battery restrictions. The app only scans photos available locally
+the delay; deleted photos are not uploaded. Background scans default to every six
+hours; Settings can increase the interval. **Scan now** uses saved settings and
+runs even while automatic uploads are paused; it preserves the photo delay and
+does not change the automatic schedule or interval. The next scan may occur after the
+photo's delay expires, and Android may delay work further, especially under
+Samsung battery restrictions. The app only scans photos available locally
 through MediaStore. It checks content against Canalave before uploading and
 rechecks accepted photos approximately daily. Matching archived or pending photos
 gain the selected contributor without another upload or duplicate count. Failed
 uploads are retried.
 
-Uploads enter Canalave's existing inbox approval queue with the selected
-contributor. They are not imported until approved. Files over 100 MiB and
-unsupported image formats are skipped and counted in the app status. Removing
-or changing the server address does not delete anything from Canalave.
+Uploads are queued with the selected contributor and require no approval, even
+when ingest is stopped or paused. Photos are grouped into `.tgz` uploads of at
+most 2 GiB; the app splits larger sets automatically. An individual photo that
+cannot fit and unsupported formats are skipped and counted in the app status.
+Archives are staged temporarily in the app's private cache. Removing or changing
+the server address does not delete anything from Canalave.
+
+Enable notifications when prompted to receive background backup error alerts;
+notification settings remain available in the app. A certificate failure can be
+resolved in Settings. **Download and install CA certificate** compares the
+private portal's certificate with the independently authenticated fingerprint
+from `serenegrace.io`. On Android 11 and later, select the saved certificate from
+Downloads in Android's CA-certificate installation settings. Android requires
+your confirmation. The server and public fingerprint route must be configured
+first; during certificate rotation a mismatch is rejected. Bootstrapping an
+untrusted HTTPS connection requires the pinned CA to be present in its TLS chain.
 
 ## Build and CI
 

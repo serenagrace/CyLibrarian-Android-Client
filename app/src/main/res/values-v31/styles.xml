@@ -1,0 +1,5 @@
+<resources>
+    <style name="CanalaveSystemAccent">
+        <item name="android:colorAccent">@android:color/system_accent1_500</item>
+    </style>
+</resources>

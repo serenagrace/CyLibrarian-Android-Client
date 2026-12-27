@@ -6,13 +6,19 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
+import java.net.ConnectException;
+import java.io.InterruptedIOException;
+import java.io.IOException;
+import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -33,6 +39,66 @@ import org.robolectric.shadows.ShadowContentResolver;
 public class ArchiveApiTest {
   @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+  @Test
+  public void retriesTransientBrowseFailuresButNeverRetriesMutations() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.enqueue(new MockResponse().setBody("{\"items\":[]}"));
+      server.start();
+      AtomicInteger browseAttempts = new AtomicInteger();
+      AtomicInteger mutationAttempts = new AtomicInteger();
+      OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+        String path = chain.request().url().encodedPath();
+        if (path.endsWith("/browse") && browseAttempts.incrementAndGet() == 1)
+          throw new ConnectException("transient connection failure");
+        if (path.endsWith("/item-trash")) {
+          mutationAttempts.incrementAndGet();
+          throw new ConnectException("uncertain mutation");
+        }
+        return chain.proceed(chain.request());
+      }).build();
+      ArchiveApi api = new ArchiveApi(server.url("/").toString().replaceAll("/$", ""), "", client);
+      assertTrue(api.call("browse", new org.json.JSONObject()).has("items"));
+      assertEquals(2, browseAttempts.get());
+      try {
+        api.call("item-trash", new org.json.JSONObject());
+        fail("Mutation should fail without retrying");
+      } catch (ConnectException expected) {
+        assertEquals(1, mutationAttempts.get());
+      }
+    }
+  }
+
+  @Test
+  public void doesNotRetryTlsOrInterruptedReadFailures() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.start();
+      for (IOException failure : new IOException[] {
+          new SSLException("TLS failed", new ConnectException("connection")),
+          new InterruptedIOException("cancelled")}) {
+        server.enqueue(new MockResponse().setResponseCode(204)
+            .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+        AtomicInteger attempts = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+          if (chain.request().url().encodedPath().endsWith("/browse")) {
+            attempts.incrementAndGet();
+            throw failure;
+          }
+          return chain.proceed(chain.request());
+        }).build();
+        ArchiveApi api = new ArchiveApi(
+            server.url("/").toString().replaceAll("/$", ""), "", client);
+        try {
+          api.call("browse", new org.json.JSONObject());
+          fail("Read should fail without retrying");
+        } catch (IOException expected) {
+          assertEquals(1, attempts.get());
+        }
+      }
+    }
+  }
+
   public static final class PhotoProvider extends ContentProvider {
     File file;
 
@@ -50,7 +116,10 @@ public class ArchiveApiTest {
     @Override
     public Cursor query(
         Uri uri, String[] projection, String selection, String[] args, String sort) {
-      return null;
+      if ("missing".equals(uri.getLastPathSegment())) return null;
+      MatrixCursor cursor = new MatrixCursor(projection);
+      cursor.addRow(new Object[] {"photo.jpg"});
+      return cursor;
     }
 
     @Override
@@ -110,6 +179,12 @@ public class ArchiveApiTest {
               .build();
       ArchiveApi api = new ArchiveApi(origin, "test-password", client);
       api.login();
+      assertEquals(
+          origin + "/canalave/media/00000000-0000-0000-0000-000000000001"
+              + "?include_nsfw=true&preview=false&trash=false",
+          api.mediaUrl("00000000-0000-0000-0000-000000000001", true));
+      assertEquals("__Secure-canalave=session", api.mediaHeaders().get("Cookie"));
+      assertEquals(origin, api.mediaHeaders().get("Origin"));
       String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       assertFalse(api.found(digest, "Tester"));
       AtomicLong sent = new AtomicLong();
@@ -148,6 +223,48 @@ public class ArchiveApiTest {
       assertArrayEquals(photo, upload.getBody().readByteArray());
     } finally {
       server.shutdown();
+    }
+  }
+
+    @Test
+    public void manualUploadProcessesMultiplePhotosAndReportsFailures() throws Exception {
+      try (MockWebServer server = new MockWebServer()) {
+        server.enqueue(new MockResponse().setResponseCode(204)
+            .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+        server.enqueue(new MockResponse().setBody("{\"found\":false}"));
+        server.enqueue(new MockResponse().setBody("{\"found\":false}"));
+        server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":true}"));
+        server.start();
+        PhotoProvider provider = new PhotoProvider();
+        ProviderInfo info = new ProviderInfo();
+        info.authority = "manual.photos";
+        provider.attachInfo(RuntimeEnvironment.getApplication(), info);
+        provider.file = temporary.newFile("manual.jpg");
+        Files.write(provider.file.toPath(), "photo".getBytes(StandardCharsets.UTF_8));
+        ShadowContentResolver.registerProviderInternal("manual.photos", provider);
+        ArchiveApi api = new ArchiveApi(server.url("/").toString().replaceAll("/$", ""), "",
+            new OkHttpClient());
+        api.login();
+        int[] result = ManualUpload.upload(RuntimeEnvironment.getApplication(),
+            java.util.Arrays.asList(Uri.parse("content://manual.photos/1"),
+                Uri.parse("content://manual.photos/2"), Uri.parse("content://manual.photos/missing")),
+            api, "Tester");
+        assertArrayEquals(new int[] {2, 0, 1}, result);
+        assertEquals("/canalave/api/login", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+        assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+        assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+        RecordedRequest upload = server.takeRequest(5, TimeUnit.SECONDS);
+        assertEquals("/canalave/mobile/upload", upload.getPath());
+        assertEquals("cGhvdG9zLnRneg==", upload.getHeader("X-Filename"));
+        try (org.apache.commons.compress.archivers.tar.TarArchiveInputStream archive =
+            new org.apache.commons.compress.archivers.tar.TarArchiveInputStream(
+                new java.util.zip.GZIPInputStream(upload.getBody().inputStream()))) {
+          assertEquals("photo.jpg", archive.getNextEntry().getName());
+          assertArrayEquals("photo".getBytes(StandardCharsets.UTF_8), archive.readAllBytes());
+          assertEquals("photo.jpg", archive.getNextEntry().getName());
+          assertArrayEquals("photo".getBytes(StandardCharsets.UTF_8), archive.readAllBytes());
+          assertNull(archive.getNextEntry());
+        }
     }
   }
 }

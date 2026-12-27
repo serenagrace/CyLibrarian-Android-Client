@@ -1,0 +1,8 @@
+<resources>
+    <style name="CanalaveAccent">
+        <item name="android:colorAccent">#287f78</item>
+    </style>
+    <style name="CanalaveSystemAccent">
+        <item name="android:colorAccent">#287f78</item>
+    </style>
+</resources>

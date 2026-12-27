@@ -4,10 +4,20 @@ import android.content.ContentResolver;
 import android.net.Uri;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLException;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -28,7 +38,7 @@ final class ArchiveApi {
   private final String origin;
   private final String password;
   private final OkHttpClient client;
-  private String cookie;
+  private volatile String cookie;
 
   ArchiveApi(String origin, String password) {
     this(
@@ -65,7 +75,8 @@ final class ArchiveApi {
       byte[] buffer = new byte[4096];
       int n;
       while ((n = input.read(buffer)) != -1) {
-        if (output.size() + n > 65536) throw new IOException("Canalave response too large");
+        if (output.size() + n > 2 * 1024 * 1024)
+          throw new IOException("Canalave response too large");
         output.write(buffer, 0, n);
       }
       return new JSONObject(output.toString("UTF-8"));
@@ -76,7 +87,7 @@ final class ArchiveApi {
     return RequestBody.create(value.toString(), MediaType.get("application/json; charset=utf-8"));
   }
 
-  void login() throws Exception {
+  synchronized void login() throws Exception {
     JSONObject data =
         password.isEmpty() ? new JSONObject() : new JSONObject().put("password", password);
     try (Response response =
@@ -87,6 +98,106 @@ final class ArchiveApi {
         throw new IOException("Canalave login did not return a session");
       cookie = header.split(";", 2)[0];
     }
+  }
+
+  JSONObject call(String operation, JSONObject arguments) throws Exception {
+    if (!operation.matches("[a-z][a-z-]*")) throw new IllegalArgumentException("Invalid operation");
+    for (int attempt = 0; ; attempt++) {
+      try {
+        return callOnce(operation, arguments);
+      } catch (IOException error) {
+        if (!"browse".equals(operation) || attempt > 0 || !retryable(error)) throw error;
+        Thread.sleep(250);
+      }
+    }
+  }
+
+  private static boolean retryable(IOException error) {
+    if (Thread.currentThread().isInterrupted()) return false;
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SSLException || cause instanceof InterruptedIOException) return false;
+      if (cause == cause.getCause()) break;
+    }
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SocketException || cause instanceof UnknownHostException
+          || cause instanceof EOFException) return true;
+      if (cause == cause.getCause()) break;
+    }
+    return false;
+  }
+
+  private JSONObject callOnce(String operation, JSONObject arguments) throws Exception {
+    RequestBody body = json(arguments);
+    for (int attempt = 0; attempt < 2; attempt++) {
+      ensureSession();
+      String session = cookie;
+      try (Response response =
+          client.newCall(request("/canalave/api/" + operation).post(body).build()).execute()) {
+        if (response.code() != 401 || attempt == 1) return response(response);
+        expireSession(session);
+      }
+    }
+    throw new IOException("Canalave session expired");
+  }
+
+  Response media(String itemId, boolean includeNsfw, boolean preview, boolean trash)
+      throws Exception {
+    for (int attempt = 0; ; attempt++) {
+      try {
+        return mediaOnce(itemId, includeNsfw, preview, trash);
+      } catch (IOException error) {
+        if (attempt > 0 || !retryable(error)) throw error;
+        Thread.sleep(250);
+      }
+    }
+  }
+
+  private Response mediaOnce(String itemId, boolean includeNsfw, boolean preview, boolean trash)
+      throws Exception {
+    String path = mediaPath(itemId, includeNsfw, preview, trash);
+    for (int attempt = 0; attempt < 2; attempt++) {
+      ensureSession();
+      String session = cookie;
+      Response response = client.newCall(request(path).get().build()).execute();
+      if (response.isSuccessful()) return response;
+      int code = response.code();
+      response.close();
+      if (code != 401 || attempt == 1) throw new IOException("Canalave returned HTTP " + code);
+      expireSession(session);
+    }
+    throw new IOException("Canalave session expired");
+  }
+
+  private String mediaPath(String itemId, boolean includeNsfw, boolean preview, boolean trash) {
+    return
+        "/canalave/media/"
+            + UUID.fromString(itemId)
+            + "?include_nsfw="
+            + includeNsfw
+            + "&preview="
+            + preview
+            + "&trash="
+            + trash;
+  }
+
+  String mediaUrl(String itemId, boolean includeNsfw) {
+    return origin + mediaPath(itemId, includeNsfw, false, false);
+  }
+
+  synchronized Map<String, String> mediaHeaders() throws Exception {
+    ensureSession();
+    Map<String, String> headers = new HashMap<>();
+    headers.put("Origin", origin);
+    headers.put("Cookie", cookie);
+    return headers;
+  }
+
+  private synchronized void ensureSession() throws Exception {
+    if (cookie == null) login();
+  }
+
+  private synchronized void expireSession(String oldCookie) {
+    if (oldCookie != null && oldCookie.equals(cookie)) cookie = null;
   }
 
   boolean found(String digest, String contributor) throws Exception {
@@ -131,6 +242,7 @@ final class ArchiveApi {
                 sent += n;
                 progress.update(sent);
               }
+
             }
           }
         };
@@ -148,6 +260,55 @@ final class ArchiveApi {
     try (Response response = client.newCall(upload).execute()) {
       JSONObject result = response(response);
       if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photo");
+      return result.getBoolean("queued");
+    }
+  }
+
+  boolean uploadArchive(
+      File archive, String contributor, String digest, Continue allowed, TransferProgress progress)
+      throws Exception {
+    RequestBody body = new RequestBody() {
+      @Override public MediaType contentType() {
+        return MediaType.get("application/octet-stream");
+      }
+
+      @Override public long contentLength() {
+        return archive.length();
+      }
+
+      @Override public boolean isOneShot() {
+        return true;
+      }
+
+      @Override public void writeTo(BufferedSink sink) throws IOException {
+        String upload = UploadProgress.begin(archive.length());
+        try (InputStream input = new FileInputStream(archive)) {
+          byte[] buffer = new byte[65536];
+          int n;
+          long sent = 0;
+          while ((n = input.read(buffer)) != -1) {
+            if (!allowed.allowed()) throw new IOException("Upload cancelled");
+            sink.write(buffer, 0, n);
+            sent += n;
+            UploadProgress.update(upload, sent);
+            progress.update(sent);
+          }
+        } finally {
+          UploadProgress.finish(upload);
+        }
+      }
+    };
+    Request upload = request("/canalave/mobile/upload")
+        .header("X-Content-SHA256", digest)
+        .header("X-Filename", Base64.encodeToString(
+            "photos.tgz".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
+        .header("X-Contributor", Base64.encodeToString(
+            contributor.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
+        .post(body).build();
+    try (Response response = client.newBuilder().readTimeout(5, TimeUnit.MINUTES)
+        .build().newCall(upload).execute()) {
+      JSONObject result = response(response);
+      if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photos");
       return result.getBoolean("queued");
     }
   }
