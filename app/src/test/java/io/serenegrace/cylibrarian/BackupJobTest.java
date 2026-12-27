@@ -10,10 +10,14 @@ import android.content.Context;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -30,6 +34,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowContentResolver;
+import org.robolectric.shadows.ShadowToast;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
@@ -213,5 +218,28 @@ public class BackupJobTest {
       assertEquals(1000, state.firstSeen);
       assertEquals("digest", state.digest);
     }
+  }
+
+  @Test
+  @Config(sdk = 30)
+  public void settingsRespectSystemBarsAndExplainInvalidAddress() throws Exception {
+    Context context = RuntimeEnvironment.getApplication();
+    new Settings(context).prefs.edit().clear().commit();
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).create().get();
+    ScrollView scroll =
+        (ScrollView) ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+    scroll.dispatchApplyWindowInsets(
+        new WindowInsets.Builder().setSystemWindowInsets(Insets.of(0, 80, 0, 40)).build());
+    assertEquals(80, scroll.getPaddingTop());
+    assertEquals(40, scroll.getPaddingBottom());
+    Method save = MainActivity.class.getDeclaredMethod("save");
+    save.setAccessible(true);
+    save.invoke(activity);
+    assertEquals("Enter a valid HTTPS address.", ShadowToast.getTextOfLatestToast());
+    Field server = MainActivity.class.getDeclaredField("server");
+    server.setAccessible(true);
+    ((EditText) server.get(activity)).setText("not a valid host");
+    save.invoke(activity);
+    assertEquals("Enter a valid HTTPS address.", ShadowToast.getTextOfLatestToast());
   }
 }

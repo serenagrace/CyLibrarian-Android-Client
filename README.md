@@ -1,6 +1,6 @@
 # CyLibrarian Android
 
-Current app version: **v0.0.1**.
+Current app version: **v0.0.2**.
 
 Back up selected photo albums to Canalave over its private HTTPS portal.
 The existing WireGuard connection can provide network access; the app does not

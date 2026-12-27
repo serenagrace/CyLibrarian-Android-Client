@@ -16,6 +16,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -39,6 +40,16 @@ public final class MainActivity extends Activity {
     settings = new Settings(this);
     selected = new HashSet<>(settings.prefs.getStringSet("albums", Collections.emptySet()));
     ScrollView scroll = new ScrollView(this);
+    scroll.setClipToPadding(false);
+    scroll.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          view.setPadding(
+              insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetTop(),
+              insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetBottom());
+          return insets;
+        });
     LinearLayout layout = new LinearLayout(this);
     layout.setOrientation(LinearLayout.VERTICAL);
     int padding = (int) (16 * getResources().getDisplayMetrics().density);
@@ -212,8 +223,14 @@ public final class MainActivity extends Activity {
   private void save() {
     try {
       String address = server.getText().toString().trim();
+      if (address.isEmpty()) throw new IllegalArgumentException("Enter a valid HTTPS address.");
       if (!address.contains("://")) address = "https://" + address;
-      URI uri = new URI(address);
+      URI uri;
+      try {
+        uri = new URI(address);
+      } catch (URISyntaxException error) {
+        throw new IllegalArgumentException("Enter a valid HTTPS address.");
+      }
       if (!"https".equalsIgnoreCase(uri.getScheme())
           || uri.getHost() == null
           || uri.getRawUserInfo() != null
