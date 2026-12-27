@@ -155,6 +155,7 @@ public final class MainActivity extends Activity {
   protected void onResume() {
     super.onResume();
     if (session == null) return;
+    session.setForeground(true);
     Settings settings = new Settings(this);
     String currentTheme = settings.prefs.getString("theme", "system");
     if (!currentTheme.equals(theme)
@@ -171,6 +172,13 @@ public final class MainActivity extends Activity {
       session = new ArchiveSession(this);
       showPage(page);
     }
+    if (adapter != null && adapter.requestGeneration == generation) adapter.resumeRetries();
+  }
+
+  @Override
+  protected void onPause() {
+    if (session != null) session.setForeground(false);
+    super.onPause();
   }
 
   @Override
@@ -423,6 +431,9 @@ public final class MainActivity extends Activity {
   private final class BrowseAdapter extends BaseAdapter {
     final Map<Integer, JSONObject> items = new HashMap<>();
     final Set<Integer> pending = new HashSet<>();
+    final Map<Integer, Integer> failures = new HashMap<>();
+    final Map<Integer, Long> retryAfter = new HashMap<>();
+    final Map<Integer, Boolean> retryFirst = new HashMap<>();
     final int requestGeneration;
     JSONArray years = new JSONArray();
     int total;
@@ -432,6 +443,8 @@ public final class MainActivity extends Activity {
     }
 
     void load(int offset, boolean first) {
+      if (!session.foreground() || android.os.SystemClock.elapsedRealtime()
+          < retryAfter.getOrDefault(offset, 0L)) return;
       if (!pending.add(offset)) return;
       Runnable fetch = () -> {
         if (generation != requestGeneration || (!first &&
@@ -443,6 +456,9 @@ public final class MainActivity extends Activity {
         session.run(() -> session.call("browse", arguments), result -> {
         if (generation != requestGeneration) return;
         pending.remove(offset);
+        failures.remove(offset);
+        retryAfter.remove(offset);
+        retryFirst.remove(offset);
         if (first && "media".equals(kind) && !result.has("timeline")) {
           new AlertDialog.Builder(MainActivity.this).setMessage(
               "Update the CyLibrarian server to use native browsing and date filters.")
@@ -461,14 +477,34 @@ public final class MainActivity extends Activity {
         }, error -> {
           if (generation != requestGeneration) return;
           pending.remove(offset);
-          browseStatus.setText(error.getMessage() == null
-              ? "Could not load the library." : error.getMessage());
-          if (!first) android.widget.Toast.makeText(MainActivity.this, browseStatus.getText(),
-              android.widget.Toast.LENGTH_LONG).show();
+          browseStatus.setText(ArchiveSession.errorMessage(error));
+          if (!first) session.reportFailure(error);
+          int count = failures.getOrDefault(offset, 0) + 1;
+          failures.put(offset, count);
+          long delay = Math.min(30_000L, 2_000L << Math.min(count - 1, 4));
+          retryAfter.put(offset, android.os.SystemClock.elapsedRealtime() + delay);
+          if (ArchiveSession.connectionFailure(error)) {
+            retryFirst.put(offset, first);
+            handler.postDelayed(() -> {
+              if (generation == requestGeneration) load(offset, first);
+            }, delay);
+          } else retryFirst.remove(offset);
         });
       };
       if (first) fetch.run();
       else handler.postDelayed(fetch, 120);
+    }
+
+    void resumeRetries() {
+      long now = android.os.SystemClock.elapsedRealtime();
+      for (Map.Entry<Integer, Boolean> retry : new HashMap<>(retryFirst).entrySet()) {
+        int offset = retry.getKey();
+        boolean first = retry.getValue();
+        long delay = Math.max(0, retryAfter.getOrDefault(offset, 0L) - now);
+        handler.postDelayed(() -> {
+          if (generation == requestGeneration) load(offset, first);
+        }, delay);
+      }
     }
 
     @Override public int getCount() { return total; }

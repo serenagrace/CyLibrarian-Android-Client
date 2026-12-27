@@ -594,6 +594,16 @@ public final class ItemActivity extends Activity {
     Toast.makeText(this, message, Toast.LENGTH_LONG).show();
   }
 
+  @Override protected void onResume() {
+    super.onResume();
+    if (session != null) session.setForeground(true);
+  }
+
+  @Override protected void onPause() {
+    if (session != null) session.setForeground(false);
+    super.onPause();
+  }
+
   @Override protected void onDestroy() {
     if (video != null) video.stopPlayback();
     if (session != null) session.close();

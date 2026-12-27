@@ -6,13 +6,18 @@ import android.util.Base64;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLException;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -97,6 +102,31 @@ final class ArchiveApi {
 
   JSONObject call(String operation, JSONObject arguments) throws Exception {
     if (!operation.matches("[a-z][a-z-]*")) throw new IllegalArgumentException("Invalid operation");
+    for (int attempt = 0; ; attempt++) {
+      try {
+        return callOnce(operation, arguments);
+      } catch (IOException error) {
+        if (!"browse".equals(operation) || attempt > 0 || !retryable(error)) throw error;
+        Thread.sleep(250);
+      }
+    }
+  }
+
+  private static boolean retryable(IOException error) {
+    if (Thread.currentThread().isInterrupted()) return false;
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SSLException || cause instanceof InterruptedIOException) return false;
+      if (cause == cause.getCause()) break;
+    }
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SocketException || cause instanceof UnknownHostException
+          || cause instanceof EOFException) return true;
+      if (cause == cause.getCause()) break;
+    }
+    return false;
+  }
+
+  private JSONObject callOnce(String operation, JSONObject arguments) throws Exception {
     RequestBody body = json(arguments);
     for (int attempt = 0; attempt < 2; attempt++) {
       ensureSession();
@@ -111,6 +141,18 @@ final class ArchiveApi {
   }
 
   Response media(String itemId, boolean includeNsfw, boolean preview, boolean trash)
+      throws Exception {
+    for (int attempt = 0; ; attempt++) {
+      try {
+        return mediaOnce(itemId, includeNsfw, preview, trash);
+      } catch (IOException error) {
+        if (attempt > 0 || !retryable(error)) throw error;
+        Thread.sleep(250);
+      }
+    }
+  }
+
+  private Response mediaOnce(String itemId, boolean includeNsfw, boolean preview, boolean trash)
       throws Exception {
     String path = mediaPath(itemId, includeNsfw, preview, trash);
     for (int attempt = 0; attempt < 2; attempt++) {

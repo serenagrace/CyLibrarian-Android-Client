@@ -10,10 +10,15 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
+import java.net.ConnectException;
+import java.io.InterruptedIOException;
+import java.io.IOException;
+import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -33,6 +38,66 @@ import org.robolectric.shadows.ShadowContentResolver;
 @Config(sdk = 28)
 public class ArchiveApiTest {
   @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+  @Test
+  public void retriesTransientBrowseFailuresButNeverRetriesMutations() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.enqueue(new MockResponse().setBody("{\"items\":[]}"));
+      server.start();
+      AtomicInteger browseAttempts = new AtomicInteger();
+      AtomicInteger mutationAttempts = new AtomicInteger();
+      OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+        String path = chain.request().url().encodedPath();
+        if (path.endsWith("/browse") && browseAttempts.incrementAndGet() == 1)
+          throw new ConnectException("transient connection failure");
+        if (path.endsWith("/item-trash")) {
+          mutationAttempts.incrementAndGet();
+          throw new ConnectException("uncertain mutation");
+        }
+        return chain.proceed(chain.request());
+      }).build();
+      ArchiveApi api = new ArchiveApi(server.url("/").toString().replaceAll("/$", ""), "", client);
+      assertTrue(api.call("browse", new org.json.JSONObject()).has("items"));
+      assertEquals(2, browseAttempts.get());
+      try {
+        api.call("item-trash", new org.json.JSONObject());
+        fail("Mutation should fail without retrying");
+      } catch (ConnectException expected) {
+        assertEquals(1, mutationAttempts.get());
+      }
+    }
+  }
+
+  @Test
+  public void doesNotRetryTlsOrInterruptedReadFailures() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.start();
+      for (IOException failure : new IOException[] {
+          new SSLException("TLS failed", new ConnectException("connection")),
+          new InterruptedIOException("cancelled")}) {
+        server.enqueue(new MockResponse().setResponseCode(204)
+            .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+        AtomicInteger attempts = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+          if (chain.request().url().encodedPath().endsWith("/browse")) {
+            attempts.incrementAndGet();
+            throw failure;
+          }
+          return chain.proceed(chain.request());
+        }).build();
+        ArchiveApi api = new ArchiveApi(
+            server.url("/").toString().replaceAll("/$", ""), "", client);
+        try {
+          api.call("browse", new org.json.JSONObject());
+          fail("Read should fail without retrying");
+        } catch (IOException expected) {
+          assertEquals(1, attempts.get());
+        }
+      }
+    }
+  }
 
   public static final class PhotoProvider extends ContentProvider {
     File file;

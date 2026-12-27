@@ -5,22 +5,31 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.LruCache;
 import android.widget.ImageView;
 import android.widget.Toast;
 import java.io.IOException;
+import java.io.EOFException;
+import java.io.InterruptedIOException;
 import java.lang.ref.WeakReference;
+import java.net.ConnectException;
+import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import javax.net.ssl.SSLException;
 import okhttp3.Response;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 final class ArchiveSession {
+  private static final long CONNECTION_TOAST_COOLDOWN = 30_000;
+  private static long lastConnectionToast = -1;
   interface Work<T> {
     T run() throws Exception;
   }
@@ -39,6 +48,7 @@ final class ArchiveSession {
   private final Map<String, ArrayList<WeakReference<ImageView>>> loadingPreviews = new HashMap<>();
   private ArchiveApi api;
   private volatile boolean closed;
+  private volatile boolean foreground = true;
 
   ArchiveSession(Activity activity) {
     this.activity = activity;
@@ -75,12 +85,62 @@ final class ArchiveSession {
     return api().call(operation, arguments);
   }
 
+  void setForeground(boolean value) {
+    foreground = value;
+  }
+
+  boolean foreground() {
+    return foreground;
+  }
+
+  static boolean connectionFailure(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SSLException) return false;
+      if (cause == cause.getCause()) break;
+    }
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof ConnectException || cause instanceof SocketException
+          || cause instanceof UnknownHostException || cause instanceof InterruptedIOException
+          || cause instanceof EOFException) return true;
+      if (cause instanceof IOException && cause.getMessage() != null
+          && cause.getMessage().matches("Canalave returned HTTP 50[234]")) return true;
+      if (cause == cause.getCause()) break;
+    }
+    return false;
+  }
+
+  static String errorMessage(Exception error) {
+    if (connectionFailure(error)) return "Unable to connect to Canalave Server";
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SSLException) return BackupNotifications.message(error);
+      if (cause == cause.getCause()) break;
+    }
+    String message = error.getMessage();
+    if (message == null) return "Could not contact Canalave.";
+    if (error instanceof IOException && (message.contains("://")
+        || message.matches("(?s).*\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b.*")))
+      return "Unable to connect to Canalave Server";
+    return message;
+  }
+
+  void reportFailure(Exception error) {
+    String message = errorMessage(error);
+    boolean connection = connectionFailure(error)
+        || message.equals("Unable to connect to Canalave Server");
+    if (connection && !foreground) return;
+    if (connection) {
+      synchronized (ArchiveSession.class) {
+        long now = SystemClock.elapsedRealtime();
+        if (lastConnectionToast >= 0 && now - lastConnectionToast < CONNECTION_TOAST_COOLDOWN)
+          return;
+        lastConnectionToast = now;
+      }
+    }
+    Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+  }
+
   <T> void run(Work<T> work, Consumer<T> success) {
-    run(executor, work, success, error -> {
-      String message = error.getMessage();
-      Toast.makeText(activity, message == null ? "Could not contact Canalave." : message,
-          Toast.LENGTH_LONG).show();
-    });
+    run(executor, work, success, this::reportFailure);
   }
 
   <T> void run(Work<T> work, Consumer<T> success, Consumer<Exception> failure) {

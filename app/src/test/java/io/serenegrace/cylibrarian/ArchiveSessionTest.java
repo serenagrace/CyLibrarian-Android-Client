@@ -11,6 +11,8 @@ import android.graphics.drawable.BitmapDrawable;
 import android.os.Looper;
 import android.widget.ImageView;
 import java.lang.reflect.Field;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import okhttp3.OkHttpClient;
@@ -22,6 +24,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSystemClock;
+import org.robolectric.shadows.ShadowToast;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
@@ -29,6 +33,36 @@ public class ArchiveSessionTest {
   private static boolean hasBitmap(ImageView view) {
     return view.getDrawable() instanceof BitmapDrawable
         && ((BitmapDrawable) view.getDrawable()).getBitmap() != null;
+  }
+
+  @Test
+  public void connectionErrorsAreGenericThrottledAndSilentWhilePaused() throws Exception {
+    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    ArchiveSession session = new ArchiveSession(activity);
+    Field lastToast = ArchiveSession.class.getDeclaredField("lastConnectionToast");
+    lastToast.setAccessible(true);
+    lastToast.setLong(null, -1);
+    ShadowToast.reset();
+    try {
+      ConnectException connection = new ConnectException("Failed to connect to /192.0.2.1:443");
+      session.setForeground(false);
+      session.reportFailure(connection);
+      assertTrue(ShadowToast.shownToastCount() == 0);
+      session.setForeground(true);
+      session.reportFailure(connection);
+      assertTrue("Unable to connect to Canalave Server".equals(ShadowToast.getTextOfLatestToast()));
+      session.reportFailure(new SocketTimeoutException("timeout"));
+      assertTrue(ShadowToast.shownToastCount() == 1);
+      ShadowSystemClock.advanceBy(31, TimeUnit.SECONDS);
+      session.reportFailure(connection);
+      assertTrue(ShadowToast.shownToastCount() == 2);
+      assertTrue(ArchiveSession.errorMessage(new java.io.IOException("Item not found."))
+          .equals("Item not found."));
+    } finally {
+      session.close();
+      lastToast.setLong(null, -1);
+      ShadowToast.reset();
+    }
   }
 
   @Test

@@ -17,6 +17,16 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.ConnectException;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import okhttp3.OkHttpClient;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -29,6 +39,15 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class MainActivityTest {
+  private void waitFor(BooleanSupplier condition) throws Exception {
+    for (int i = 0; i < 200; i++) {
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+      if (condition.getAsBoolean()) return;
+      Thread.sleep(20);
+    }
+    assertTrue("Timed out waiting for background request", condition.getAsBoolean());
+  }
+
   private View find(View view, String text, boolean description) {
     CharSequence value = description ? view.getContentDescription()
         : view instanceof TextView ? ((TextView) view).getText() : null;
@@ -41,6 +60,59 @@ public class MainActivityTest {
       }
     }
     return null;
+  }
+
+  @Test
+  public void failedBrowseBacksOffAndResumesAfterPause() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.start();
+      AtomicInteger attempts = new AtomicInteger();
+      OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+        if (chain.request().url().encodedPath().endsWith("/browse")) {
+          attempts.incrementAndGet();
+          throw new ConnectException("Failed to connect to /192.0.2.1:443");
+        }
+        return chain.proceed(chain.request());
+      }).build();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      Field sessionField = MainActivity.class.getDeclaredField("session");
+      sessionField.setAccessible(true);
+      ((ArchiveSession) sessionField.get(activity)).close();
+      ArchiveSession session = new ArchiveSession(activity);
+      Field apiField = ArchiveSession.class.getDeclaredField("api");
+      apiField.setAccessible(true);
+      apiField.set(session, new ArchiveApi(
+          server.url("/").toString().replaceAll("/$", ""), "", client));
+      sessionField.set(activity, session);
+      try {
+        activity.showPage("Photos / Browse");
+        Field adapterField = MainActivity.class.getDeclaredField("adapter");
+        adapterField.setAccessible(true);
+        Object adapter = adapterField.get(activity);
+        Field retriesField = adapter.getClass().getDeclaredField("retryAfter");
+        retriesField.setAccessible(true);
+        Map<?, ?> retries = (Map<?, ?>) retriesField.get(adapter);
+        waitFor(() -> !retries.isEmpty());
+        assertEquals(2, attempts.get());
+        Method load = adapter.getClass().getDeclaredMethod("load", int.class, boolean.class);
+        load.setAccessible(true);
+        for (int i = 0; i < 10; i++) load.invoke(adapter, 0, true);
+        assertEquals(2, attempts.get());
+        assertNotNull(find(activity.findViewById(android.R.id.content),
+            "Unable to connect to Canalave Server", false));
+        controller.pause();
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(Duration.ofSeconds(3));
+        assertEquals(2, attempts.get());
+        controller.resume();
+        waitFor(() -> attempts.get() > 2);
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
   }
 
   @Test
