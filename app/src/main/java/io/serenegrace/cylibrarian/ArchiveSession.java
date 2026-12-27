@@ -39,7 +39,8 @@ final class ArchiveSession {
   private final ExecutorService imageExecutor = Executors.newFixedThreadPool(3);
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Settings settings;
-  private final LruCache<String, Bitmap> previews = new LruCache<>(12 * 1024 * 1024) {
+  private final LruCache<String, Bitmap> previews = new LruCache<>(
+      (int) Math.min(32L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)) {
     @Override
     protected int sizeOf(String key, Bitmap value) {
       return value.getByteCount();
@@ -181,7 +182,9 @@ final class ArchiveSession {
     run(imageExecutor, () -> {
       try (Response response = api().media(id, includeNsfw, true, trash)) {
         if (response.body() == null) throw new IOException("Empty preview");
-        Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream());
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 2;
+        Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream(), null, options);
         if (bitmap != null) previews.put(key, bitmap);
         return bitmap;
       }

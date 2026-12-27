@@ -1,0 +1,477 @@
+package io.serenegrace.cylibrarian;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.app.Activity;
+import android.app.job.JobScheduler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.MotionEvent;
+import android.view.ViewConfiguration;
+import android.widget.GridView;
+import android.widget.TextView;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import okhttp3.OkHttpClient;
+import okhttp3.mockwebserver.Dispatcher;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28)
+public class BrowseFeatureTest {
+  private static Object field(Object target, String name) throws Exception {
+    Field field = target.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    return field.get(target);
+  }
+
+  private static void set(Object target, String name, Object value) throws Exception {
+    Field field = target.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(target, value);
+  }
+
+  private static void invoke(Object target, String name, Class<?>[] types, Object... args)
+      throws Exception {
+    Method method = target.getClass().getDeclaredMethod(name, types);
+    method.setAccessible(true);
+    method.invoke(target, args);
+  }
+
+  private static void waitFor(BooleanSupplier condition) throws Exception {
+    for (int i = 0; i < 250; i++) {
+      shadowOf(Looper.getMainLooper()).idle();
+      if (condition.getAsBoolean()) return;
+      Thread.sleep(20);
+    }
+    assertTrue("Timed out waiting for background request", condition.getAsBoolean());
+  }
+
+  private static String id(int number) {
+    return String.format("00000000-0000-0000-0000-%012d", number);
+  }
+
+  private static final class Server extends Dispatcher {
+    final List<String> operations = Collections.synchronizedList(new ArrayList<>());
+    volatile boolean failSecond;
+    volatile int statusCount;
+
+    @Override public MockResponse dispatch(RecordedRequest request) {
+      String path = request.getPath();
+      if (path.endsWith("/login")) return new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure");
+      try {
+        String operation = path.substring(path.lastIndexOf('/') + 1);
+        operations.add(operation);
+        if (operation.equals("browse")) {
+          JSONObject args = new JSONObject(request.getBody().readUtf8());
+          int offset = args.optInt("offset");
+          JSONArray items = new JSONArray();
+          for (int i = offset; i < Math.min(offset + 30, 90); i++)
+            items.put(new JSONObject().put("id", id(i)).put("name", "Item " + i));
+          return json(new JSONObject().put("total", 90).put("items", items)
+              .put("timeline", new JSONArray()));
+        }
+        if (operation.equals("status")) {
+          int number = ++statusCount;
+          MockResponse response = json(new JSONObject()
+              .put("state", "running").put("jobs", new JSONObject().put("processing", 1))
+              .put("submission_jobs", new JSONObject().put("failed", 2))
+              .put("analysis", new JSONObject().put("complete", 4).put("queued", 3))
+              .put("connected_workers", 1).put("average_analysis_seconds", 65)
+              .put("average_ingest_uptime_seconds", 3)
+              .put("remote_worker_statistics", new JSONObject().put("files_processed", 8)
+                  .put("average_seconds", 5).put("workers", new JSONArray().put(new JSONObject()
+                      .put("id", "abcdefgh1234").put("files_processed", 8).put("average_seconds", 5))))
+              .put("recent_jobs", new JSONArray().put(new JSONObject().put("id", "job1")
+                  .put("name", "Example").put("status", "processing").put("processed", 4))));
+          return number == 1 ? response.setBodyDelay(500, TimeUnit.MILLISECONDS) : response;
+        }
+        if (operation.equals("inbox-pending"))
+          return json(new JSONObject().put("jobs", new JSONArray()));
+        if (operation.equals("tag") || operation.equals("collection-change")
+            || operation.equals("item-trash")) {
+          JSONObject args = new JSONObject(request.getBody().readUtf8());
+          operations.add(operation + ":" + args.optString("item_id"));
+          return json(new JSONObject().put("found",
+              !(failSecond && args.optString("item_id").equals(id(1)))));
+        }
+        if (operation.equals("collections"))
+          return json(new JSONObject().put("collections", new JSONArray()
+              .put(new JSONObject().put("id", "archive").put("name", "Archive")
+                  .put("system_role", "archive"))));
+        return new MockResponse().setResponseCode(404);
+      } catch (Exception error) {
+        throw new AssertionError(error);
+      }
+    }
+  }
+
+  private static MockResponse json(JSONObject value) {
+    return new MockResponse().setHeader("Content-Type", "application/json").setBody(value.toString());
+  }
+
+  private static void connect(MainActivity activity, MockWebServer server) throws Exception {
+    ArchiveSession old = (ArchiveSession) field(activity, "session");
+    old.close();
+    ArchiveSession session = new ArchiveSession(activity);
+    set(session, "api", new ArchiveApi(server.url("/").toString().replaceAll("/$", ""),
+        "", new OkHttpClient()));
+    set(activity, "session", session);
+  }
+
+  private static int count(View view, String text) {
+    int total = view instanceof TextView && text.contentEquals(((TextView) view).getText()) ? 1 : 0;
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) total += count(group.getChildAt(i), text);
+    }
+    return total;
+  }
+
+  private static boolean contains(View view, String text) {
+    if (view instanceof TextView && ((TextView) view).getText().toString().contains(text)) return true;
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) if (contains(group.getChildAt(i), text)) return true;
+    }
+    return false;
+  }
+
+  @Test public void returningFromDetailsKeepsLoadedPagesAndGridForBothKinds() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        for (String page : new String[] {"Text / Browse", "Photos / Browse"}) {
+          activity.showPage(page);
+          Object adapter = field(activity, "adapter");
+          @SuppressWarnings("unchecked") Map<Integer, JSONObject> items =
+              (Map<Integer, JSONObject>) field(adapter, "items");
+          waitFor(() -> items.size() >= 30);
+          GridView grid = (GridView) field(activity, "grid");
+          View root = activity.findViewById(android.R.id.content);
+          root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+              View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+          root.layout(0, 0, 480, 800);
+          grid.setSelection(15);
+          root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+              View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+          root.layout(0, 0, 480, 800);
+          grid.scrollListBy(37);
+          int first = grid.getFirstVisiblePosition();
+          int top = grid.getChildAt(0).getTop();
+          int loaded = items.size();
+          int requests = Collections.frequency(dispatcher.operations, "browse");
+          activity.onActivityResult(1, Activity.RESULT_CANCELED, null);
+          assertSame(adapter, field(activity, "adapter"));
+          assertSame(grid, field(activity, "grid"));
+          assertEquals(first, grid.getFirstVisiblePosition());
+          assertEquals(top, grid.getChildAt(0).getTop());
+          assertEquals(loaded, items.size());
+          assertEquals(requests, Collections.frequency(dispatcher.operations, "browse"));
+        }
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  @Test public void rangeResolvesMissingPagesAndUsesMajorityWithoutIndividualToggles() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        Object adapter = field(activity, "adapter");
+        @SuppressWarnings("unchecked") Map<Integer, JSONObject> items =
+            (Map<Integer, JSONObject>) field(adapter, "items");
+        waitFor(() -> items.size() >= 30);
+        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) field(activity, "selected");
+        selected.add(id(0));
+        set(activity, "selecting", true);
+        set(activity, "touchStart", 0);
+        set(activity, "rangeEnd", 65);
+        set(activity, "rangeNewSelection", false);
+        invoke(activity, "finishRange", new Class<?>[0]);
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+        assertEquals(66, selected.size());
+        assertTrue(items.containsKey(65));
+        assertTrue(Collections.frequency(dispatcher.operations, "browse") >= 3);
+        set(activity, "touchStart", 2);
+        set(activity, "rangeEnd", 5);
+        invoke(activity, "finishRange", new Class<?>[0]);
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+        for (int i = 2; i <= 5; i++) assertFalse(selected.contains(id(i)));
+        assertTrue(selected.contains(id(1)));
+        assertTrue(selected.contains(id(6)));
+        Set<String> tie = new HashSet<>();
+        tie.add("a");
+        BrowseSelection.applyRange(tie, java.util.Arrays.asList("a", "b"));
+        assertEquals(new HashSet<>(java.util.Arrays.asList("a", "b")), tie);
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  @Test public void changedDetailRefreshesWhileRestoringGridPosition() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.setDispatcher(new Server());
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        Object adapter = field(activity, "adapter");
+        @SuppressWarnings("unchecked") Map<Integer, JSONObject> items =
+            (Map<Integer, JSONObject>) field(adapter, "items");
+        waitFor(() -> items.size() >= 30);
+        View root = activity.findViewById(android.R.id.content);
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        GridView grid = (GridView) field(activity, "grid");
+        grid.setSelection(15);
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        grid.scrollListBy(37);
+        int first = grid.getFirstVisiblePosition();
+        int top = grid.getChildAt(0).getTop();
+        activity.onActivityResult(1, Activity.RESULT_OK, null);
+        assertEquals(top, field(activity, "pendingTop"));
+        Object refreshed = field(activity, "adapter");
+        assertNotSame(adapter, refreshed);
+        @SuppressWarnings("unchecked") Map<Integer, JSONObject> refreshedItems =
+            (Map<Integer, JSONObject>) field(refreshed, "items");
+        waitFor(() -> refreshedItems.size() >= 30);
+        GridView restored = (GridView) field(activity, "grid");
+        waitFor(() -> restored.getChildCount() > 0 && !restored.isLayoutRequested());
+        assertEquals(first, restored.getFirstVisiblePosition());
+        assertEquals(top, restored.getChildAt(0).getTop());
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  private static Object uncheckedField(Object target, String name) {
+    try { return field(target, name); } catch (Exception error) { throw new AssertionError(error); }
+  }
+
+  @Test public void bulkPartialFailureLeavesFailedItemsSelected() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      dispatcher.failSecond = true;
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) field(activity, "selected");
+        selected.add(id(0));
+        selected.add(id(1));
+        selected.add(id(2));
+        set(activity, "selecting", true);
+        invoke(activity, "applySelection", new Class<?>[] {String.class, String.class}, "tag", "test");
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+        assertEquals(Collections.singleton(id(1)), selected);
+        for (int i = 0; i < 3; i++) assertTrue(dispatcher.operations.contains("tag:" + id(i)));
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  @Test public void longPressTapAndDragSelectGridItems() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.setDispatcher(new Server());
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        Object adapter = field(activity, "adapter");
+        @SuppressWarnings("unchecked") Map<Integer, JSONObject> items =
+            (Map<Integer, JSONObject>) field(adapter, "items");
+        waitFor(() -> items.size() >= 30);
+        View root = activity.findViewById(android.R.id.content);
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        GridView grid = (GridView) field(activity, "grid");
+        assertTrue(grid.getChildCount() >= 3);
+        View first = grid.getChildAt(0);
+        View third = grid.getChildAt(2);
+        float x1 = (first.getLeft() + first.getRight()) / 2f;
+        float y1 = (first.getTop() + first.getBottom()) / 2f;
+        float x3 = (third.getLeft() + third.getRight()) / 2f;
+        float y3 = (third.getTop() + third.getBottom()) / 2f;
+        assertEquals("Third cell hit", 2, grid.pointToPosition((int) x3, (int) y3));
+        long start = android.os.SystemClock.uptimeMillis();
+        send(grid, start, start, MotionEvent.ACTION_DOWN, x1, y1);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 10));
+        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) field(activity, "selected");
+        assertTrue(selected.contains(id(0)));
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        send(grid, start, start + 600, MotionEvent.ACTION_MOVE, x3, y3);
+        assertTrue("Long press should continue tracking the drag", (boolean) field(activity, "rangeDragging"));
+        assertEquals("Drag should reach third cell", 2, field(activity, "rangeEnd"));
+        send(grid, start, start + 610, MotionEvent.ACTION_UP, x3, y3);
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+        assertTrue(selected.contains(id(0)));
+        assertTrue(selected.contains(id(1)));
+        assertTrue(selected.contains(id(2)));
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        View secondCell = grid.getChildAt(1);
+        float x2 = (secondCell.getLeft() + secondCell.getRight()) / 2f;
+        float y2 = (secondCell.getTop() + secondCell.getBottom()) / 2f;
+        long tap = android.os.SystemClock.uptimeMillis();
+        send(grid, tap, tap, MotionEvent.ACTION_DOWN, x2, y2);
+        send(grid, tap, tap + 20, MotionEvent.ACTION_UP, x2, y2);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+        assertFalse(selected.contains(id(1)));
+        assertEquals(2, selected.size());
+        root.measure(View.MeasureSpec.makeMeasureSpec(480, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 480, 800);
+        long second = android.os.SystemClock.uptimeMillis();
+        send(grid, second, second, MotionEvent.ACTION_DOWN, x1, y1);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 10));
+        send(grid, second, second + 600, MotionEvent.ACTION_MOVE, x1, grid.getHeight() - 1);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertTrue("Dragging near bottom scrolls the grid", grid.getFirstVisiblePosition() > 0);
+        send(grid, second, second + 1700, MotionEvent.ACTION_UP, x1, grid.getHeight() - 1);
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  @Test public void archiveAndTrashActOnEverySelectedItem() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) field(activity, "selected");
+        selected.add(id(0));
+        selected.add(id(1));
+        set(activity, "selecting", true);
+        invoke(activity, "chooseSelectionCollection", new Class<?>[] {boolean.class}, true);
+        waitFor(() -> dispatcher.operations.contains("collection-change:" + id(0))
+            && dispatcher.operations.contains("collection-change:" + id(1))
+            && !(boolean) uncheckedField(activity, "selectionBusy"));
+        selected.add(id(0));
+        selected.add(id(1));
+        set(activity, "selecting", true);
+        invoke(activity, "confirmTrashSelection", new Class<?>[0]);
+        android.app.AlertDialog dialog =
+            (android.app.AlertDialog) org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        waitFor(() -> dispatcher.operations.contains("item-trash:" + id(0))
+            && dispatcher.operations.contains("item-trash:" + id(1))
+            && !(boolean) uncheckedField(activity, "selectionBusy"));
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  private static void send(GridView grid, long down, long time, int action, float x, float y) {
+    MotionEvent event = MotionEvent.obtain(down, time, action, x, y, 0);
+    grid.dispatchTouchEvent(event);
+    event.recycle();
+  }
+
+  @Test public void ingestRefreshDoesNotDuplicateControlsAndShowsPortalAndBackupStatus() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      Settings settings = new Settings(activity);
+      settings.prefs.edit().putBoolean("paused", true).putString("status", "Scanned 42 photos.").commit();
+      try {
+        activity.showPage("Ingest");
+        View root = activity.findViewById(android.R.id.content);
+        assertTrue(contains(root, "Scanned 42 photos."));
+        assertTrue(contains(root, "Background scheduling: paused."));
+        click(root, "Refresh");
+        click(root, "Refresh");
+        waitFor(() -> contains(root, "Worker abcdefgh: 8 files; average time: 5s"));
+        Thread.sleep(600);
+        shadowOf(Looper.getMainLooper()).idle();
+        for (String label : new String[] {"Refresh", "Resume", "Pause", "Stop", "Scan now"})
+          assertEquals(label, 1, count(root, label));
+        assertTrue(contains(root, "Average analysis time: 1m 5s"));
+        assertTrue(contains(root, "job1 Example: processing (4 entries)"));
+        assertTrue(contains(root, "Submission jobs: failed: 2"));
+        click(root, "Scan now");
+        assertNotNull(activity.getSystemService(JobScheduler.class).getPendingJob(BackupJob.MANUAL_JOB_ID));
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250));
+      } finally {
+        BackupJob.cancel(activity);
+        settings.prefs.edit().clear().commit();
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  private static boolean click(View view, String text) {
+    if (view instanceof TextView && text.contentEquals(((TextView) view).getText())) {
+      view.performClick();
+      return true;
+    }
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++) if (click(group.getChildAt(i), text)) return true;
+    }
+    return false;
+  }
+}

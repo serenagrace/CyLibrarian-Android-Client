@@ -1,6 +1,6 @@
 # CyLibrarian Android
 
-Current app version: **v1.0.0**.
+Current app version: **v1.1.0**.
 
 Browse photos and texts and back up selected photo albums to Canalave over its
 private HTTPS portal.
@@ -39,6 +39,11 @@ The current date and timeline handle appear while scrolling; drag the handle to
 show the other dates and jump through the gallery. Swiping photos normally does
 not activate the timeline.
 
+Long-press a photo or text to select it; tap more items to toggle them. In
+selection mode, long-press and drag to apply the majority selection state to a
+range (ties select it); hold near an edge to scroll. The toolbar adds tags or a
+collection, archives, or moves the selection to Trash.
+
 The image viewer provides
 Favorites, Archive, metadata, collections, Trash, download, and clipboard actions.
 Faces groups similar detected faces, including unnamed people. Open a group to
@@ -67,8 +72,8 @@ upload progress, and counts queued for ingest or waiting for the delay. Between
 scans it shows the last scan result or error, the Android job's scheduling state,
 and its estimated earliest start. Android may delay scheduled work. Upload
 progress reports bytes sent by the app; the server must still accept the upload.
-The Ingest view separately shows this device's active upload progress, not server
-ingest or analysis progress.
+The Ingest view shows the same backup status and Scan now control, device upload
+progress, and the portal's server ingest, analysis, worker, and job statistics.
 
 The delay starts after the app discovers and reads a photo. Modified photos restart
 the delay; deleted photos are not uploaded. Background scans default to every six

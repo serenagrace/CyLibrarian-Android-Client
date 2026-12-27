@@ -31,6 +31,9 @@ final class OtherPages {
   private String faceGroup, mergeSource;
   private final Handler uploadHandler = new Handler(Looper.getMainLooper());
   private Runnable uploadRefresh;
+  private Runnable ingestRefresh;
+  private int renderRevision;
+  private boolean statusPending, inboxPending;
 
   OtherPages(MainActivity activity, ArchiveSession session) {
     this.activity = activity;
@@ -46,7 +49,11 @@ final class OtherPages {
 
   private void render() {
     if (!activity.currentPage(generation)) return;
+    renderRevision++;
     if (uploadRefresh != null) uploadHandler.removeCallbacks(uploadRefresh);
+    if (ingestRefresh != null) uploadHandler.removeCallbacks(ingestRefresh);
+    statusPending = false;
+    inboxPending = false;
     content.removeAllViews();
     ScrollView scroll = new ScrollView(activity);
     layout = new LinearLayout(activity);
@@ -87,8 +94,9 @@ final class OtherPages {
   }
 
   private void request(String operation, JSONObject args, Consumer<JSONObject> success) {
+    int revision = renderRevision;
     session.run(() -> session.call(operation, args), result -> {
-      if (activity.currentPage(generation)) success.accept(result);
+      if (activity.currentPage(generation) && revision == renderRevision) success.accept(result);
     });
   }
 
@@ -312,13 +320,28 @@ final class OtherPages {
   }
 
   private void ingest() {
+    text("Device backup");
+    TextView backupStatus = text("");
+    TextView backupSchedule = text("");
+    ProgressBar backupProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+    layout.addView(backupProgress, new LinearLayout.LayoutParams(-1, -2));
+    button("Scan now", () -> message(BackupJob.scanNow(activity)
+        ? "Scan requested using saved settings."
+        : "A scan is running or Android could not schedule it."));
+    Settings backupSettings = new Settings(activity);
     TextView uploadLabel = text("Device uploads: idle");
     ProgressBar uploadBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
     uploadBar.setMax(100);
     layout.addView(uploadBar, new LinearLayout.LayoutParams(-1, -2));
     uploadRefresh = new Runnable() {
+      long lastBackupUpdate;
       @Override public void run() {
         if (!activity.currentPage(generation)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (lastBackupUpdate == 0 || now - lastBackupUpdate >= 1000) {
+          BackupStatus.update(activity, backupSettings, backupStatus, backupSchedule, backupProgress);
+          lastBackupUpdate = now;
+        }
         long[] upload = UploadProgress.snapshot();
         int percent = upload[1] == 0 ? 0 : (int) Math.min(100, upload[0] * 100 / upload[1]);
         uploadBar.setProgress(percent);
@@ -329,35 +352,116 @@ final class OtherPages {
     };
     uploadRefresh.run();
     button("Refresh", this::render);
-    request("status", ArchiveSession.args(), result -> {
-      text("State: " + result.optString("state", "unknown")
-          + "\nQueued for analysis: " + result.optString("queued_files", "unknown")
-          + "\nAnalyzed or skipped: " + result.optString("processed_files", "unknown")
-          + "\nInbox jobs: " + result.optString("jobs", "{}")
-          + "\nSubmission jobs: " + result.optString("submission_jobs", "{}"));
-      for (String state : new String[] {"running", "paused", "stopped"}) {
-        button(state.equals("running") ? "Resume" : state.equals("paused") ? "Pause" : "Stop",
-            () -> action("ingest", ArchiveSession.args("state", state)));
-      }
-      request("inbox-pending", ArchiveSession.args(), inbox -> {
-        text("Awaiting approval");
-        JSONArray jobs = inbox.optJSONArray("jobs");
-        if (jobs == null || jobs.length() == 0) text("No files awaiting approval.");
-        else for (int i = 0; i < jobs.length(); i++) {
-          JSONObject job = jobs.optJSONObject(i);
-          if (job == null) continue;
-          button("Approve " + job.optString("name"), () ->
-              prompt("Contributor", job.optString("contributor", ""), contributor ->
+    for (String state : new String[] {"running", "paused", "stopped"}) {
+      button(state.equals("running") ? "Resume" : state.equals("paused") ? "Pause" : "Stop",
+          () -> action("ingest", ArchiveSession.args("state", state)));
+    }
+    TextView progressLabel = text("Loading analysis progress...");
+    ProgressBar progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+    layout.addView(progress, new LinearLayout.LayoutParams(-1, -2));
+    TextView status = text("Loading ingest status...");
+    text("Inbox awaiting approval");
+    text("Only approve files after their transfer is complete. Changed files require approval again.");
+    LinearLayout inboxLayout = new LinearLayout(activity);
+    inboxLayout.setOrientation(LinearLayout.VERTICAL);
+    layout.addView(inboxLayout);
+    button("Retry failed job", () -> prompt("Failed job ID", "", id ->
+        request("retry", ArchiveSession.args("job_id", id), result -> {
+          message(result.optBoolean("found")
+              ? (result.optBoolean("approval_required") ? "Job awaits approval." : "Job queued.")
+              : "Failed job not found.");
+          render();
+        })));
+    int revision = renderRevision;
+    final String[] inboxSignature = {null};
+    ingestRefresh = new Runnable() {
+      @Override public void run() {
+        if (!activity.currentPage(generation) || revision != renderRevision) return;
+        if (session.foreground() && !statusPending) {
+          statusPending = true;
+          session.run(() -> session.call("status", ArchiveSession.args()), result -> {
+            if (!activity.currentPage(generation) || revision != renderRevision) return;
+            statusPending = false;
+            status.setText(IngestStatus.format(result));
+            JSONObject analysis = result.optJSONObject("analysis");
+            JSONObject jobs = result.optJSONObject("jobs");
+            int done = analysis == null ? 0 : analysis.optInt("complete") + analysis.optInt("skipped");
+            int total = done + (analysis == null ? 0 : analysis.optInt("queued"));
+            int importing = jobs == null ? 0 : jobs.optInt("queued") + jobs.optInt("processing");
+            String state = result.optString("state", "unknown");
+            progress.setIndeterminate(importing > 0);
+            if (importing > 0) {
+              JSONArray recent = result.optJSONArray("recent_jobs");
+              String source = "Sources waiting or importing";
+              if (recent != null) for (int i = 0; i < recent.length(); i++) {
+                JSONObject job = recent.optJSONObject(i);
+                if (job != null && "processing".equals(job.optString("status"))) {
+                  source = "Current source: " + job.optInt("processed") + " files imported";
+                  break;
+                }
+              }
+              progressLabel.setText(source + "; total unknown. Archive analysis: " + done + "/" + total
+                  + ("running".equals(state) ? "" : " (" + state + ")") + ".");
+            } else {
+              progress.setMax(Math.max(1, total));
+              progress.setProgress(done);
+              progressLabel.setText(total == 0 ? "No files queued (" + state + ")."
+                  : "Archive analysis: " + done + "/" + total + " complete"
+                      + ("running".equals(state) ? "" : " (" + state + ")") + ".");
+            }
+          }, error -> {
+            if (activity.currentPage(generation) && revision == renderRevision) {
+              statusPending = false;
+              status.setText(ArchiveSession.errorMessage(error));
+              session.reportFailure(error);
+            }
+          });
+        }
+        if (session.foreground() && !inboxPending) {
+          inboxPending = true;
+          session.run(() -> session.call("inbox-pending", ArchiveSession.args()), inbox -> {
+            if (!activity.currentPage(generation) || revision != renderRevision) return;
+            inboxPending = false;
+            String signature = inbox.toString();
+            if (signature.equals(inboxSignature[0])) return;
+            inboxSignature[0] = signature;
+            inboxLayout.removeAllViews();
+            JSONArray entries = inbox.optJSONArray("jobs");
+            if (entries == null || entries.length() == 0) {
+              TextView empty = new TextView(activity);
+              empty.setText("No files awaiting approval.");
+              inboxLayout.addView(empty);
+            } else for (int i = 0; i < entries.length(); i++) {
+              JSONObject job = entries.optJSONObject(i);
+              if (job == null) continue;
+              Button approve = new Button(activity);
+              approve.setText("Approve " + job.optString("name") + " ("
+                  + IngestStatus.size(job, "size_bytes") + ")");
+              approve.setOnClickListener(v -> prompt("Contributor", job.optString("contributor", ""), contributor ->
                   request("inbox-approve", ArchiveSession.args("job_id", job.optString("id"),
                       "contributor", contributor), response -> {
                     message(response.optBoolean("approved") ? "Ingest approved."
                         : "File changed or is still in use.");
                     render();
                   })));
+              inboxLayout.addView(approve);
+            }
+            if (inbox.optBoolean("more")) {
+              TextView more = new TextView(activity);
+              more.setText("More files are awaiting approval.");
+              inboxLayout.addView(more);
+            }
+          }, error -> {
+            if (activity.currentPage(generation) && revision == renderRevision) {
+              inboxPending = false;
+              session.reportFailure(error);
+            }
+          });
         }
-        if (inbox.optBoolean("more")) text("More files are awaiting approval.");
-      });
-    });
+        uploadHandler.postDelayed(this, 15_000);
+      }
+    };
+    ingestRefresh.run();
   }
 
   private void review(String itemId) {

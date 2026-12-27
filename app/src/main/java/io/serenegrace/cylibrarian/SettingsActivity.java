@@ -28,10 +28,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -270,38 +268,7 @@ public final class SettingsActivity extends Activity {
 
   private void updateStatus() {
     if (status == null) return;
-    boolean isPaused = settings.prefs.getBoolean("paused", true);
-    String last = settings.prefs.getString("status", "No completed scan yet.");
-    if (BackupJob.isScanning() && (!isPaused || BackupJob.isManualScanning())) {
-      status.setText(settings.prefs.getString("progress", "Starting scan..."));
-      int total = settings.prefs.getInt("progress_total", 0);
-      progress.setVisibility(View.VISIBLE);
-      progress.setIndeterminate(total == 0);
-      if (total > 0) {
-        progress.setMax(total);
-        progress.setProgress(Math.max(0, settings.prefs.getInt("progress_current", 0) - 1));
-      }
-    } else {
-      progress.setVisibility(View.GONE);
-      status.setText((isPaused ? "Paused.\n" : "No scan running.\n") + last);
-    }
-    if (isPaused) {
-      scheduleStatus.setText("Background scheduling: paused.");
-    } else if (BackupJob.isScanning()) {
-      scheduleStatus.setText("Background scheduling: scan running.");
-    } else if (BackupJob.isScheduled(this)) {
-      long earliest = settings.prefs.getLong("next_scan_time", 0);
-      if (earliest == 0) {
-        scheduleStatus.setText("Background scheduling: scheduled; start time unknown.");
-      } else {
-        String date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            .format(new Date(earliest));
-        scheduleStatus.setText(
-            "Background scheduling: earliest " + date + ". Android may delay the scan.");
-      }
-    } else {
-      scheduleStatus.setText("Background scheduling: no job scheduled.");
-    }
+    BackupStatus.update(this, settings, status, scheduleStatus, progress);
   }
 
   private TextView label(LinearLayout parent, String text) {
