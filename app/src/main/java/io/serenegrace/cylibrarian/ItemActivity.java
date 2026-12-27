@@ -53,6 +53,11 @@ public final class ItemActivity extends Activity {
   private VideoView video;
   private boolean favorite, archived;
 
+  private JSONObject mutate(String operation, JSONObject arguments) throws Exception {
+    runOnUiThread(() -> setResult(RESULT_OK));
+    return session.call(operation, arguments);
+  }
+
   @Override
   public void onCreate(Bundle state) {
     setTheme(android.R.style.Theme_Material_NoActionBar);
@@ -268,7 +273,7 @@ public final class ItemActivity extends Activity {
   }
 
   private void changeCollection(JSONObject collection, boolean add) {
-    session.run(() -> session.call("collection-change", ArchiveSession.args(
+    session.run(() -> mutate("collection-change", ArchiveSession.args(
         "collection_id", collection.optString("id"), "item_id", id, "add", add,
         "include_nsfw", session.nsfw(), "item_kind", kind)), result -> {
           if (!result.optBoolean("found")) toast("Could not change collection.");
@@ -335,7 +340,7 @@ public final class ItemActivity extends Activity {
       Button remove = flat("Remove " + tag);
       remove.setOnClickListener(v -> {
         dialog.dismiss();
-        session.run(() -> session.call("tag-remove", ArchiveSession.args("item_id", id,
+        session.run(() -> mutate("tag-remove", ArchiveSession.args("item_id", id,
             "tag_name", tag, "include_nsfw", session.nsfw())), result -> load());
       });
       list.addView(remove);
@@ -343,7 +348,7 @@ public final class ItemActivity extends Activity {
     Button add = flat("Add tags");
     add.setOnClickListener(v -> {
       dialog.dismiss();
-      prompt("Tags (comma separated)", value -> session.run(() -> session.call("tag",
+      prompt("Tags (comma separated)", value -> session.run(() -> mutate("tag",
           ArchiveSession.args("item_id", id, "tag_name", value,
               "include_nsfw", session.nsfw())), result -> {
                 if (!result.optBoolean("found")) toast("Could not add tags.");
@@ -390,7 +395,7 @@ public final class ItemActivity extends Activity {
     } else {
       new AlertDialog.Builder(this).setTitle("Series")
           .setItems(new String[] {"Create series", "Add to series"}, (dialog, which) -> {
-            if (which == 0) session.run(() -> session.call("series-create", ArchiveSession.args(
+            if (which == 0) session.run(() -> mutate("series-create", ArchiveSession.args(
                 "item_id", id, "include_nsfw", session.nsfw())), result -> {
                   if (result.optBoolean("found")) {
                     id = result.optString("series_id");
@@ -413,7 +418,7 @@ public final class ItemActivity extends Activity {
           if (names.length == 0) { toast("No editable series."); return; }
           new AlertDialog.Builder(this).setTitle("Add to series").setItems(names, (d, which) -> {
             if (which == size) chooseSeries(offset + 30);
-            else session.run(() -> session.call("series-add", ArchiveSession.args("series_id",
+            else session.run(() -> mutate("series-add", ArchiveSession.args("series_id",
                 entries.optJSONObject(which).optString("id"), "item_id", id,
                 "include_nsfw", session.nsfw())), response -> {
                   if (response.optBoolean("found")) finish();
@@ -437,7 +442,7 @@ public final class ItemActivity extends Activity {
         JSONObject entry = pages.optJSONObject(which);
         new AlertDialog.Builder(this).setTitle(entry.optString("name"))
             .setItems(new String[] {"Move earlier", "Move later", "Remove page"}, (d, choice) -> {
-              if (choice == 2) session.run(() -> session.call("series-remove", ArchiveSession.args(
+              if (choice == 2) session.run(() -> mutate("series-remove", ArchiveSession.args(
                   "series_id", id, "item_id", entry.optString("id"),
                   "include_nsfw", session.nsfw())), result -> load());
               else {
@@ -446,16 +451,16 @@ public final class ItemActivity extends Activity {
                 JSONArray ids = new JSONArray();
                 for (int i = 0; i < pages.length(); i++)
                   ids.put(pages.optJSONObject(i == which ? other : i == other ? which : i).optString("id"));
-                session.run(() -> session.call("series-reorder", ArchiveSession.args(
+                session.run(() -> mutate("series-reorder", ArchiveSession.args(
                     "series_id", id, "item_ids", ids, "include_nsfw", session.nsfw())), result -> load());
               }
             }).show();
       } else if (which == pages.length()) {
-        session.run(() -> session.call("series-complete", ArchiveSession.args("series_id", id,
+        session.run(() -> mutate("series-complete", ArchiveSession.args("series_id", id,
             "complete", !data.optBoolean("complete"), "include_nsfw", session.nsfw())), result -> load());
       } else new AlertDialog.Builder(this).setMessage("Dissolve this series? Pages remain.")
           .setNegativeButton("Cancel", null).setPositiveButton("Dissolve", (d, w) ->
-              session.run(() -> session.call("series-dissolve", ArchiveSession.args("series_id", id,
+              session.run(() -> mutate("series-dissolve", ArchiveSession.args("series_id", id,
                   "confirmed", true, "include_nsfw", session.nsfw())), result -> finish())).show();
     }).setNegativeButton("Close", null).show();
   }
@@ -493,7 +498,7 @@ public final class ItemActivity extends Activity {
   private void trash() {
     new AlertDialog.Builder(this).setMessage("Move this item to Trash?")
         .setNegativeButton("Cancel", null).setPositiveButton("Move", (d, w) ->
-            session.run(() -> session.call("item-trash", ArchiveSession.args("item_id", id,
+            session.run(() -> mutate("item-trash", ArchiveSession.args("item_id", id,
                 "include_nsfw", session.nsfw())), result -> {
                   if (result.optBoolean("found")) finish();
                   else toast("Cannot move this item; check its collections and series.");
