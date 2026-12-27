@@ -85,8 +85,8 @@ final class ArchiveApi {
     }
   }
 
-  boolean found(String digest) throws Exception {
-    RequestBody body = json(new JSONObject().put("sha256", digest));
+  boolean found(String digest, String contributor) throws Exception {
+    RequestBody body = json(new JSONObject().put("sha256", digest).put("contributor", contributor));
     try (Response response =
         client.newCall(request("/canalave/mobile/status").post(body).build()).execute()) {
       return response(response).getBoolean("found");

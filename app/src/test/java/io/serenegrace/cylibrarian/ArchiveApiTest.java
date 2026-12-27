@@ -109,7 +109,7 @@ public class ArchiveApiTest {
       ArchiveApi api = new ArchiveApi(origin, "test-password", client);
       api.login();
       String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-      assertFalse(api.found(digest));
+      assertFalse(api.found(digest, "Tester"));
       api.upload(
           RuntimeEnvironment.getApplication().getContentResolver(),
           Uri.parse("content://photos.test/1"),
@@ -124,7 +124,9 @@ public class ArchiveApiTest {
       assertEquals(origin, login.getHeader("Origin"));
       assertEquals("/canalave/mobile/status", status.getPath());
       assertEquals("__Secure-canalave=session", status.getHeader("Cookie"));
-      assertTrue(status.getBody().readUtf8().contains(digest));
+      String statusBody = status.getBody().readUtf8();
+      assertEquals(digest, new org.json.JSONObject(statusBody).getString("sha256"));
+      assertEquals("Tester", new org.json.JSONObject(statusBody).getString("contributor"));
       assertEquals("/canalave/mobile/upload", upload.getPath());
       assertEquals(digest, upload.getHeader("X-Content-SHA256"));
       assertEquals("VGVzdGVy", upload.getHeader("X-Contributor"));

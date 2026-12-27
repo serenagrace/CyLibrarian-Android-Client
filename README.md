@@ -1,5 +1,7 @@
 # CyLibrarian Android
 
+Current app version: **v0.0.1**.
+
 Back up selected photo albums to Canalave over its private HTTPS portal.
 The existing WireGuard connection can provide network access; the app does not
 configure the VPN. Video is not included.
@@ -33,7 +35,9 @@ the delay; deleted photos are not uploaded. Android schedules background scans,
 so discovery and upload may occur later than the configured delay, especially
 under Samsung battery restrictions. The app only scans photos available locally
 through MediaStore. It checks content against Canalave before uploading and
-rechecks accepted photos approximately daily. Failed uploads are retried.
+rechecks accepted photos approximately daily. Matching archived or pending photos
+gain the selected contributor without another upload or duplicate count. Failed
+uploads are retried.
 
 Uploads enter Canalave's existing inbox approval queue with the selected
 contributor. They are not imported until approved. Files over 100 MiB and

@@ -232,6 +232,7 @@ public final class MainActivity extends Activity {
       if (bypass.isChecked()) settings.savePassword("");
       else if (password.length() > 0) settings.savePassword(password.getText().toString());
       boolean serverChanged = !origin.equals(settings.prefs.getString("origin", ""));
+      boolean contributorChanged = !name.equals(settings.prefs.getString("contributor", ""));
       settings
           .prefs
           .edit()
@@ -245,7 +246,7 @@ public final class MainActivity extends Activity {
           .apply();
       password.setText("");
       BackupJob.cancel(this);
-      if (serverChanged) {
+      if (serverChanged || contributorChanged) {
         try (PhotoDatabase database = new PhotoDatabase(this)) {
           database.clearChecks();
         }

@@ -285,7 +285,7 @@ public final class BackupJob extends JobService {
           api = new ArchiveApi(origin, settings.password());
           api.login();
         }
-        if (!api.found(hash)) {
+        if (!api.found(hash, contributor)) {
           if (!allowed(settings, photo, stopped, revision) || !unchanged(photo)) continue;
           api.upload(
               getContentResolver(),

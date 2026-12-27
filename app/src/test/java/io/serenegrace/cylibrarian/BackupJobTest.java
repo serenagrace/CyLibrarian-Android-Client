@@ -13,7 +13,9 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.widget.EditText;
 import java.io.File;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -179,6 +181,37 @@ public class BackupJobTest {
       assertEquals(0, contentChanged.checked);
       assertNull(contentChanged.checkedOrigin);
       assertEquals(7000, database.observe("external:123", 11, 2, 1, 8, 7000).firstSeen);
+    }
+  }
+
+  @Test
+  public void changingContributorRechecksPreviouslySeenPhotos() throws Exception {
+    Context context = RuntimeEnvironment.getApplication();
+    Settings settings = new Settings(context);
+    settings
+        .prefs
+        .edit()
+        .clear()
+        .putBoolean("paused", true)
+        .putString("origin", "https://canalave.example")
+        .putString("contributor", "First")
+        .commit();
+    try (PhotoDatabase database = new PhotoDatabase(context)) {
+      database.observe("external:456", 10, 1, 1, -1, 1000);
+      database.update("external:456", "digest", 2000, "https://canalave.example");
+      MainActivity activity = Robolectric.buildActivity(MainActivity.class).create().get();
+      Method save = MainActivity.class.getDeclaredMethod("save");
+      save.setAccessible(true);
+      save.invoke(activity);
+      assertEquals(2000, database.observe("external:456", 10, 1, 1, -1, 3000).checked);
+      Field contributor = MainActivity.class.getDeclaredField("contributor");
+      contributor.setAccessible(true);
+      ((EditText) contributor.get(activity)).setText("Second");
+      save.invoke(activity);
+      PhotoDatabase.State state = database.observe("external:456", 10, 1, 1, -1, 3000);
+      assertEquals(0, state.checked);
+      assertEquals(1000, state.firstSeen);
+      assertEquals("digest", state.digest);
     }
   }
 }
