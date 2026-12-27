@@ -49,11 +49,19 @@ public final class BackupJob extends JobService {
   }
 
   static boolean hasAccess(Context context) {
-    String permission =
-        Build.VERSION.SDK_INT >= 33
-            ? Manifest.permission.READ_MEDIA_IMAGES
-            : Manifest.permission.READ_EXTERNAL_STORAGE;
-    return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    return hasImageAccess(context) || hasVideoAccess(context);
+  }
+
+  static boolean hasImageAccess(Context context) {
+    return context.checkSelfPermission(Build.VERSION.SDK_INT >= 33
+        ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE)
+        == PackageManager.PERMISSION_GRANTED;
+  }
+
+  static boolean hasVideoAccess(Context context) {
+    return context.checkSelfPermission(Build.VERSION.SDK_INT >= 33
+        ? Manifest.permission.READ_MEDIA_VIDEO : Manifest.permission.READ_EXTERNAL_STORAGE)
+        == PackageManager.PERMISSION_GRANTED;
   }
 
   static void schedule(Context context, long delay) {
@@ -187,13 +195,14 @@ public final class BackupJob extends JobService {
     long id, size, modified, added, generation;
     String name, bucket;
     Gallery.Volume volume;
+    boolean video;
 
     Uri uri() {
-      return ContentUris.withAppendedId(volume.images, id);
+      return ContentUris.withAppendedId(video ? volume.videos : volume.images, id);
     }
 
     String key() {
-      return volume.name + ":" + id;
+      return volume.name + (video ? ":video:" : ":") + id;
     }
   }
 
@@ -221,8 +230,10 @@ public final class BackupJob extends JobService {
     String selection =
         Build.VERSION.SDK_INT >= 29 ? MediaStore.Images.Media.IS_PENDING + "=0" : null;
     for (Gallery.Volume volume : Gallery.volumes(this)) {
+      for (boolean video : new boolean[] {false, true}) {
+        if (video ? !hasVideoAccess(this) : !hasImageAccess(this)) continue;
       try (Cursor cursor =
-          getContentResolver().query(volume.images, columns, selection, null, null)) {
+          getContentResolver().query(video ? volume.videos : volume.images, columns, selection, null, null)) {
         if (cursor == null) throw new IllegalStateException("MediaStore unavailable");
         while (cursor.moveToNext()) {
           Photo photo = new Photo();
@@ -231,6 +242,7 @@ public final class BackupJob extends JobService {
           String bucket = cursor.getString(2);
           photo.bucket = bucket == null ? null : volume.bucket(bucket);
           photo.volume = volume;
+          photo.video = video;
           photo.size = cursor.getLong(3);
           photo.modified = cursor.getLong(4);
           photo.added = cursor.getLong(5);
@@ -239,6 +251,7 @@ public final class BackupJob extends JobService {
               && photo.bucket != null
               && photo.size > 0
               && albums.contains(photo.bucket)) photos.add(photo);
+        }
         }
       }
     }
@@ -268,7 +281,7 @@ public final class BackupJob extends JobService {
   }
 
   private boolean supported(Photo photo) {
-    return photo.size <= BatchUpload.MAX_BYTES && BatchUpload.imageName(photo.name);
+    return photo.size <= BatchUpload.MAX_BYTES && BatchUpload.mediaName(photo.name);
   }
 
   private String digest(
@@ -297,9 +310,9 @@ public final class BackupJob extends JobService {
       settings
           .prefs
           .edit()
-          .putString("status", "Allow access to all photos to start backup.")
+          .putString("status", "Allow access to photos or videos to start backup.")
           .apply();
-      BackupNotifications.problem(this, "Allow access to all photos to resume backup.");
+      BackupNotifications.problem(this, "Allow access to photos or videos to resume backup.");
       return interval;
     }
     String origin = settings.prefs.getString("origin", "");
@@ -328,7 +341,7 @@ public final class BackupJob extends JobService {
             || (!manual && settings.prefs.getBoolean("paused", true))
             || settings.prefs.getLong("revision", 0) != revision) break;
         visited++;
-        showProgress(settings, revision, manual, "Checking photos", visited, total, counts[1], waiting);
+        showProgress(settings, revision, manual, "Checking media", visited, total, counts[1], waiting);
         long now = System.currentTimeMillis();
         PhotoDatabase.State state =
             database.observe(
@@ -407,7 +420,9 @@ public final class BackupJob extends JobService {
     }
     if (!stopped.get() && (manual || !settings.prefs.getBoolean("paused", true))
         && settings.prefs.getLong("revision", 0) == revision) {
-      BackupNotifications.clear(this);
+      boolean fullAccess = hasImageAccess(this) && hasVideoAccess(this);
+      if (fullAccess) BackupNotifications.clear(this);
+      else BackupNotifications.problem(this, "Allow access to all photos and videos to back up both.");
       settings
           .prefs
           .edit()
@@ -423,7 +438,8 @@ public final class BackupJob extends JobService {
                   + unsupported
                   + " unsupported or over 2 GiB, "
                   + failed
-                  + " could not be uploaded.")
+                  + " could not be uploaded."
+                  + (fullAccess ? "" : " Allow access to all photos and videos to back up both."))
           .apply();
     }
     return interval;
@@ -455,7 +471,7 @@ public final class BackupJob extends JobService {
                 + current
                 + " of "
                 + total
-                + " photos\n"
+                + " files\n"
                 + queued
                 + " queued for ingest, "
                 + waiting

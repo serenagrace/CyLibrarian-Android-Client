@@ -96,12 +96,7 @@ public final class SettingsActivity extends Activity {
     back.setScaleType(ImageView.ScaleType.CENTER);
     back.setBackgroundColor(Color.TRANSPARENT);
     back.setContentDescription("Back to navigation");
-    back.setOnClickListener(v -> {
-      if (isTaskRoot()) {
-        startActivity(new Intent(this, MainActivity.class).putExtra("show_navigation", true));
-      }
-      finish();
-    });
+    back.setOnClickListener(v -> onBackPressed());
     int density = (int) (getResources().getDisplayMetrics().density * 48 + 0.5f);
     toolbar.addView(back, new LinearLayout.LayoutParams(density, density));
     int toolbarHeight = (int) (getResources().getDisplayMetrics().density * 56 + 0.5f);
@@ -245,6 +240,15 @@ public final class SettingsActivity extends Activity {
   }
 
   @Override
+  public void onBackPressed() {
+    if (isTaskRoot()) {
+      startActivity(new Intent(this, MainActivity.class)
+          .putExtra("show_navigation", true).putExtra("back_to_sidebar", true));
+    }
+    super.onBackPressed();
+  }
+
+  @Override
   public void onResume() {
     super.onResume();
     settings.prefs.registerOnSharedPreferenceChangeListener(statusListener);
@@ -315,16 +319,16 @@ public final class SettingsActivity extends Activity {
       requestPermissions(
           new String[] {
             Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO,
             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
           },
           1);
+    } else if (Build.VERSION.SDK_INT >= 33) {
+      requestPermissions(
+          new String[] {Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO}, 1);
     } else {
       requestPermissions(
-          new String[] {
-            Build.VERSION.SDK_INT >= 33
-                ? Manifest.permission.READ_MEDIA_IMAGES
-                : Manifest.permission.READ_EXTERNAL_STORAGE
-          },
+          new String[] {Manifest.permission.READ_EXTERNAL_STORAGE},
           1);
     }
   }
@@ -340,7 +344,7 @@ public final class SettingsActivity extends Activity {
     albumList.removeAllViews();
     if (!BackupJob.hasAccess(this)) {
       label(
-          albumList, "Allow access to all photos to select albums and back up in the background.");
+          albumList, "Allow access to photos and videos to select albums and back up in the background.");
       return;
     }
     label(albumList, "Loading albums...");
@@ -354,10 +358,12 @@ public final class SettingsActivity extends Activity {
               try {
                 ArrayList<Gallery.Volume> volumes = Gallery.volumes(this);
                 for (Gallery.Volume volume : volumes) {
+                  for (boolean video : new boolean[] {false, true}) {
+                    if (video ? !BackupJob.hasVideoAccess(this) : !BackupJob.hasImageAccess(this)) continue;
                   try (Cursor cursor =
                       getContentResolver()
                           .query(
-                              volume.images,
+                              video ? volume.videos : volume.images,
                               columns,
                               null,
                               null,
@@ -371,6 +377,7 @@ public final class SettingsActivity extends Activity {
                       if (volumes.size() > 1) title += " (" + volume.name + ")";
                       albums.put(volume.bucket(rawId), title);
                     }
+                    }
                   }
                 }
               } catch (RuntimeException error) {
@@ -381,10 +388,12 @@ public final class SettingsActivity extends Activity {
                   () -> {
                     if (isFinishing() || isDestroyed() || request != albumRequest) return;
                     albumList.removeAllViews();
+                    if (!BackupJob.hasImageAccess(this) || !BackupJob.hasVideoAccess(this))
+                      label(albumList, "Allow access to all photos and videos to back up both.");
                     if (loadFailed) {
                       label(albumList, "Could not read albums. Check photo permissions.");
                     } else if (albums.isEmpty()) {
-                      label(albumList, "No photo albums found.");
+                      label(albumList, "No media albums found.");
                     } else {
                       for (Map.Entry<String, String> album : albums.entrySet()) {
                         String id = album.getKey();

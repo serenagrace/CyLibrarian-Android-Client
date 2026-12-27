@@ -10,11 +10,12 @@ import java.util.Collections;
 final class Gallery {
   static final class Volume {
     final String name;
-    final Uri images;
+    final Uri images, videos;
 
-    Volume(String name, Uri images) {
+    Volume(String name, Uri images, Uri videos) {
       this.name = name;
       this.images = images;
+      this.videos = videos;
     }
 
     String bucket(String id) {
@@ -28,9 +29,11 @@ final class Gallery {
       ArrayList<String> names = new ArrayList<>(MediaStore.getExternalVolumeNames(context));
       Collections.sort(names);
       for (String name : names)
-        result.add(new Volume(name, MediaStore.Images.Media.getContentUri(name)));
+        result.add(new Volume(name, MediaStore.Images.Media.getContentUri(name),
+            MediaStore.Video.Media.getContentUri(name)));
     } else {
-      result.add(new Volume("external", MediaStore.Images.Media.EXTERNAL_CONTENT_URI));
+      result.add(new Volume("external", MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+          MediaStore.Video.Media.EXTERNAL_CONTENT_URI));
     }
     return result;
   }

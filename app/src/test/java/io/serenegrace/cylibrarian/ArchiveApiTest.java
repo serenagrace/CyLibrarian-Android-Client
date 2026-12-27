@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.io.InterruptedIOException;
 import java.io.IOException;
 import javax.net.ssl.SSLException;
@@ -96,6 +97,43 @@ public class ArchiveApiTest {
           assertEquals(1, attempts.get());
         }
       }
+    }
+  }
+
+  @Test
+  public void retriesIdempotentBackupStatusAndAmbiguousArchiveTimeouts() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.enqueue(new MockResponse().setBody("{\"found\":false}"));
+      server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":true}"));
+      server.enqueue(new MockResponse().setBody("{\"found\":true,\"queued\":false}"));
+      server.start();
+      AtomicInteger checks = new AtomicInteger(), uploads = new AtomicInteger();
+      OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+        String path = chain.request().url().encodedPath();
+        if (path.endsWith("/mobile/status") && checks.incrementAndGet() == 1)
+          throw new SocketTimeoutException("status timeout");
+        if (path.endsWith("/mobile/upload") && uploads.incrementAndGet() == 1) {
+          chain.proceed(chain.request()).close();
+          throw new SocketTimeoutException("response lost after acceptance");
+        }
+        return chain.proceed(chain.request());
+      }).build();
+      ArchiveApi api = new ArchiveApi(server.url("/").toString().replaceAll("/$", ""), "", client);
+      assertFalse(api.found("a".repeat(64), "Tester"));
+      File archive = temporary.newFile("photos.tgz");
+      Files.write(archive.toPath(), new byte[] {1, 2, 3});
+      assertFalse(api.uploadArchive(archive, "Tester", "b".repeat(64), () -> true, bytes -> {}));
+      assertEquals(2, checks.get());
+      assertEquals(2, uploads.get());
+      assertEquals("/canalave/api/login", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+      assertEquals("/canalave/mobile/status", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+      RecordedRequest first = server.takeRequest(5, TimeUnit.SECONDS);
+      RecordedRequest second = server.takeRequest(5, TimeUnit.SECONDS);
+      assertEquals("/canalave/mobile/upload", first.getPath());
+      assertEquals(first.getHeader("X-Content-SHA256"), second.getHeader("X-Content-SHA256"));
+      assertArrayEquals(first.getBody().readByteArray(), second.getBody().readByteArray());
     }
   }
 

@@ -22,13 +22,17 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 
 final class BatchUpload {
   static final long MAX_BYTES = 2L * 1024 * 1024 * 1024;
-  private static final long RAW_TARGET = MAX_BYTES - 32L * 1024 * 1024;
+  private static final long RAW_TARGET = 128L * 1024 * 1024;
+  private static final int MAX_BATCH_ITEMS = 256;
   private static final String[] EXTENSIONS = {
       ".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
       ".heic", ".heif", ".avif", ".crw", ".svg"
   };
+  private static final String[] VIDEO_EXTENSIONS = {
+      ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".3gp", ".wmv"
+  };
 
-  static boolean imageName(String name) {
+  static boolean mediaName(String name) {
     if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")
         || name.getBytes(StandardCharsets.UTF_8).length > 160) return false;
     for (int offset = 0; offset < name.length();) {
@@ -43,6 +47,7 @@ final class BatchUpload {
     }
     String lower = name.toLowerCase(Locale.ROOT);
     for (String extension : EXTENSIONS) if (lower.endsWith(extension)) return true;
+    for (String extension : VIDEO_EXTENSIONS) if (lower.endsWith(extension)) return true;
     return false;
   }
 
@@ -81,7 +86,7 @@ final class BatchUpload {
     long bytes = 0;
     for (Item item : items) {
       long cost = item.size + 4096;
-      if (!group.isEmpty() && (bytes + cost > rawTarget || group.size() >= 10000)) {
+      if (!group.isEmpty() && (bytes + cost > rawTarget || group.size() >= MAX_BATCH_ITEMS)) {
         groups.add(group);
         group = new ArrayList<>();
         bytes = 0;

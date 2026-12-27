@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -46,7 +47,7 @@ final class ArchiveApi {
         password,
         new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(150, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -57,6 +58,10 @@ final class ArchiveApi {
     this.origin = origin;
     this.password = password;
     this.client = client;
+  }
+
+  String origin() {
+    return origin;
   }
 
   private Request.Builder request(String path) {
@@ -202,10 +207,34 @@ final class ArchiveApi {
 
   boolean found(String digest, String contributor) throws Exception {
     RequestBody body = json(new JSONObject().put("sha256", digest).put("contributor", contributor));
-    try (Response response =
-        client.newCall(request("/canalave/mobile/status").post(body).build()).execute()) {
-      return response(response).getBoolean("found");
+    for (int attempt = 0; ; attempt++) {
+      ensureSession();
+      String session = cookie;
+      try (Response response =
+          client.newCall(request("/canalave/mobile/status").post(body).build()).execute()) {
+        if (response.code() == 401 && attempt == 0) {
+          expireSession(session);
+          continue;
+        }
+        return response(response).getBoolean("found");
+      } catch (IOException error) {
+        if (attempt >= 2 || !backupRetryable(error)) throw error;
+        Thread.sleep(500L * (attempt + 1));
+      }
     }
+  }
+
+  private static boolean backupRetryable(IOException error) {
+    if (Thread.currentThread().isInterrupted()) return false;
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SSLException) return false;
+      if (cause instanceof InterruptedIOException && !(cause instanceof SocketTimeoutException))
+        return false;
+      if (cause == cause.getCause()) break;
+    }
+    return error instanceof SocketTimeoutException || retryable(error)
+        || (error.getMessage() != null
+            && error.getMessage().matches("Canalave returned HTTP 50[234]"));
   }
 
   boolean upload(
@@ -298,18 +327,33 @@ final class ArchiveApi {
         }
       }
     };
-    Request upload = request("/canalave/mobile/upload")
-        .header("X-Content-SHA256", digest)
-        .header("X-Filename", Base64.encodeToString(
-            "photos.tgz".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
-        .header("X-Contributor", Base64.encodeToString(
-            contributor.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
-        .post(body).build();
-    try (Response response = client.newBuilder().readTimeout(5, TimeUnit.MINUTES)
-        .build().newCall(upload).execute()) {
-      JSONObject result = response(response);
-      if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photos");
-      return result.getBoolean("queued");
+    OkHttpClient uploadClient = client.newBuilder().readTimeout(6, TimeUnit.MINUTES)
+        .writeTimeout(2, TimeUnit.MINUTES).build();
+    boolean refreshed = false;
+    for (int attempt = 0; ; ) {
+      ensureSession();
+      String session = cookie;
+      Request upload = request("/canalave/mobile/upload")
+          .header("X-Content-SHA256", digest)
+          .header("X-Filename", Base64.encodeToString(
+              "photos.tgz".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
+          .header("X-Contributor", Base64.encodeToString(
+              contributor.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
+          .post(body).build();
+      try (Response response = uploadClient.newCall(upload).execute()) {
+        if (response.code() == 401 && !refreshed) {
+          expireSession(session);
+          refreshed = true;
+          continue;
+        }
+        JSONObject result = response(response);
+        if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photos");
+        return result.getBoolean("queued");
+      } catch (IOException error) {
+        if (attempt >= 1 || !allowed.allowed() || !backupRetryable(error)) throw error;
+        attempt++;
+        Thread.sleep(1000);
+      }
     }
   }
 }

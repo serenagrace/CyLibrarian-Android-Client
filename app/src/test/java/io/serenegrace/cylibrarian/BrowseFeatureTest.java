@@ -10,6 +10,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.TextView;
 import java.lang.reflect.Field;
@@ -157,6 +159,172 @@ public class BrowseFeatureTest {
       for (int i = 0; i < group.getChildCount(); i++) if (contains(group.getChildAt(i), text)) return true;
     }
     return false;
+  }
+
+  @Test public void leftSwipeClosesDrawerWithoutClosingOnVerticalScroll() throws Exception {
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+    MainActivity activity = controller.get();
+    try {
+      invoke(activity, "toggleDrawer", new Class<?>[0]);
+      assertNotNull(field(activity, "drawer"));
+      float density = activity.getResources().getDisplayMetrics().density;
+      long now = android.os.SystemClock.uptimeMillis();
+      MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 200 * density, 100 * density, 0);
+      MotionEvent vertical = MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_MOVE, 190 * density, 220 * density, 0);
+      MotionEvent up = MotionEvent.obtain(now, now + 30, MotionEvent.ACTION_UP, 190 * density, 220 * density, 0);
+      activity.dispatchTouchEvent(down);
+      activity.dispatchTouchEvent(vertical);
+      activity.dispatchTouchEvent(up);
+      assertNotNull(field(activity, "drawer"));
+      down.recycle(); vertical.recycle(); up.recycle();
+      down = MotionEvent.obtain(now + 100, now + 100, MotionEvent.ACTION_DOWN, 200 * density, 100 * density, 0);
+      MotionEvent left = MotionEvent.obtain(now + 100, now + 120, MotionEvent.ACTION_MOVE, 100 * density, 100 * density, 0);
+      up = MotionEvent.obtain(now + 100, now + 130, MotionEvent.ACTION_UP, 100 * density, 100 * density, 0);
+      activity.dispatchTouchEvent(down);
+      activity.dispatchTouchEvent(left);
+      activity.dispatchTouchEvent(up);
+      assertNull(field(activity, "drawer"));
+      down.recycle(); left.recycle(); up.recycle();
+    } finally {
+      controller.pause().stop().destroy();
+    }
+  }
+
+  @Test public void backUsesSidebarThenExitsAndClosesManuallyOpenedSidebar() throws Exception {
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+    MainActivity activity = controller.get();
+    try {
+      invoke(activity, "toggleDrawer", new Class<?>[0]);
+      activity.onBackPressed();
+      assertNull(field(activity, "drawer"));
+      assertFalse(activity.isFinishing());
+      activity.showPage("Review / Pending");
+      activity.onBackPressed();
+      assertNotNull(field(activity, "drawer"));
+      assertFalse(activity.isFinishing());
+      activity.onBackPressed();
+      assertTrue(activity.isFinishing());
+    } finally {
+      controller.pause().stop().destroy();
+    }
+    for (String page : new String[] {"Ingest", "Photos / Archive", "Photos / Collections", "Text / Trash"}) {
+      controller = Robolectric.buildActivity(MainActivity.class).setup();
+      activity = controller.get();
+      try {
+        activity.showPage(page);
+        activity.onBackPressed();
+        assertNotNull(page, field(activity, "drawer"));
+        activity.onBackPressed();
+        assertTrue(page, activity.isFinishing());
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+    controller = Robolectric.buildActivity(MainActivity.class).setup();
+    activity = controller.get();
+    try {
+      activity.onBackPressed();
+      assertTrue(activity.isFinishing());
+    } finally {
+      controller.pause().stop().destroy();
+    }
+  }
+
+  @Test public void returningFromSettingsMarksSidebarAsBackDestination() throws Exception {
+    ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+    MainActivity activity = controller.get();
+    try {
+      invoke(activity, "toggleDrawer", new Class<?>[0]);
+      activity.onActivityResult(3, Activity.RESULT_CANCELED, null);
+      assertNotNull(field(activity, "drawer"));
+      activity.onBackPressed();
+      assertTrue(activity.isFinishing());
+    } finally {
+      controller.pause().stop().destroy();
+    }
+  }
+
+  @Test public void backFromFileAndTextFinishesOnlyTheViewer() {
+    for (String kind : new String[] {"media", "text"}) {
+      android.content.Intent intent = new android.content.Intent(
+          org.robolectric.RuntimeEnvironment.getApplication(), ItemActivity.class)
+          .putExtra("id", id(1)).putExtra("kind", kind);
+      ActivityController<ItemActivity> controller = Robolectric.buildActivity(ItemActivity.class, intent).setup();
+      ItemActivity activity = controller.get();
+      try {
+        activity.onBackPressed();
+        assertTrue(activity.isFinishing());
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
+  @Test public void captureDateLabelsDoNotUseIngestOrFileDates() throws Exception {
+    assertEquals("No Date", MainActivity.displayDate(new JSONObject()
+        .put("date", "2025-01-01").put("date_source", "ingest")));
+    assertEquals("No Date", MainActivity.displayDate(new JSONObject()
+        .put("date", "2025-01-01").put("date_source", "file")));
+    assertEquals("2020-03-04", MainActivity.displayDate(new JSONObject()
+        .put("date", "2020-03-04").put("date_source", "capture")));
+  }
+
+  @Test public void videoOverlaysUseTheSeriesCoverOrIndividualFilename() throws Exception {
+    assertTrue(MainActivity.videoCover(new JSONObject().put("name", "clip.mp4")
+        .put("cover_name", JSONObject.NULL)));
+    assertTrue(MainActivity.videoCover(new JSONObject().put("name", "series")
+        .put("cover_name", "cover.mov")));
+    assertFalse(MainActivity.videoCover(new JSONObject().put("name", "photo.jpg")
+        .put("cover_name", JSONObject.NULL)));
+  }
+
+  @Test public void ingestExplainsMissingTimingsAndUntimedWorkers() throws Exception {
+    JSONObject untimed = new JSONObject().put("files_processed", 2)
+        .put("untimed_files", 2).put("average_seconds", JSONObject.NULL);
+    JSONObject data = new JSONObject().put("analysis_eta_seconds", JSONObject.NULL)
+        .put("analysis_eta_reason", "No timed analysis samples")
+        .put("average_analysis_seconds", JSONObject.NULL)
+        .put("average_ingest_uptime_seconds", JSONObject.NULL)
+        .put("remote_worker_statistics", untimed);
+    String result = IngestStatus.format(data);
+    assertTrue(result.contains("Analysis queue ETA: No timed analysis samples"));
+    assertTrue(result.contains("Average local processing time this uptime: No timed local completions"));
+    assertTrue(result.contains("No timing reported; update the worker"));
+  }
+
+  @Test public void inlineSearchSubmitsFromKeyboardFollowsScrollAndClears() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.setDispatcher(new Server());
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Photos / Browse");
+        ((View) field(activity, "searchButton")).performClick();
+        View searchBar = (View) field(activity, "searchBar");
+        EditText input = (EditText) field(activity, "searchInput");
+        assertEquals(View.VISIBLE, searchBar.getVisibility());
+        input.setText("garden");
+        input.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+        assertEquals("garden", field(activity, "query"));
+        assertEquals(View.VISIBLE, ((View) field(activity, "clearSearch")).getVisibility());
+        set(activity, "searchScrollActive", true);
+        set(activity, "searchLastFirst", 12);
+        set(activity, "searchLastTop", 0);
+        activity.updateSearchForScroll(13, 0);
+        assertEquals(View.GONE, searchBar.getVisibility());
+        set(activity, "searchScrollAdjusting", false);
+        set(activity, "searchLastFirst", 13);
+        activity.updateSearchForScroll(12, 0);
+        assertEquals(View.VISIBLE, searchBar.getVisibility());
+        ((View) field(activity, "clearSearch")).performClick();
+        assertEquals("", field(activity, "query"));
+        assertEquals(View.GONE, searchBar.getVisibility());
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
   }
 
   @Test public void returningFromDetailsKeepsLoadedPagesAndGridForBothKinds() throws Exception {

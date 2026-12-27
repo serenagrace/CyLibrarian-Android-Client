@@ -10,14 +10,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
-import android.widget.CheckBox;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
@@ -39,8 +41,10 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
   private ArchiveSession session;
   private FrameLayout root, content;
-  private LinearLayout drawer, toolbar;
+  private LinearLayout drawer, toolbar, searchBar;
   private ImageButton searchButton, filterButton, uploadButton, menuButton;
+  private ImageButton clearSearch;
+  private EditText searchInput;
   private ImageButton tagButton, collectionButton, archiveButton, trashButton, cancelButton;
   private TextView title, selectionCount;
   private GridView grid;
@@ -49,9 +53,11 @@ public final class MainActivity extends Activity {
   private BrowseAdapter adapter;
   private String page = "Photos / Browse";
   private String kind = "media";
-  private String query = "", from = "", to = "", included = "", excluded = "", contributors = "";
+  private String query = "", from = "", to = "", included = "", excluded = "";
+  private ArrayList<String> contributors = new ArrayList<>();
+  private String defaultContributor;
+  private boolean contributorDefault = true;
   private String collection;
-  private boolean suggestedOnly;
   private int generation;
   private final Handler handler = new Handler();
   private long settingsRevision;
@@ -63,6 +69,13 @@ public final class MainActivity extends Activity {
   private int touchStart = -1, rangeEnd = -1;
   private float touchX, touchY, downX, downY;
   private boolean rangeDragging, rangeNewSelection;
+  private float drawerDownX, drawerDownY;
+  private boolean drawerSwipeConsumed;
+  private boolean backToSidebar;
+  private boolean searchOpen, searchScrollActive, searchScrollAdjusting;
+  private int searchLastFirst = -1, searchLastTop;
+  private final ArrayList<LinearLayout> drawerSections = new ArrayList<>();
+  private final ArrayList<TextView> drawerHeaders = new ArrayList<>();
 
   @Override
   public void onCreate(Bundle state) {
@@ -74,6 +87,8 @@ public final class MainActivity extends Activity {
     super.onCreate(state);
     session = new ArchiveSession(this);
     settingsRevision = settings.prefs.getLong("revision", 0);
+    defaultContributor = settings.prefs.getString("contributor", "").trim();
+    useDefaultContributor();
     nsfw = session.nsfw();
     root = new FrameLayout(this);
     LinearLayout shell = new LinearLayout(this);
@@ -95,13 +110,14 @@ public final class MainActivity extends Activity {
     title.setTextColor(Color.WHITE);
     title.setText("Canalave");
     toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-    uploadButton = icon(R.drawable.ic_upload_add, "Upload photos");
-    uploadButton.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Add photos")
+    uploadButton = icon(R.drawable.ic_upload_add, "Upload photos and videos");
+    uploadButton.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Add photos and videos")
         .setItems(new String[] {"From device", "By URL"}, (dialog, choice) -> {
           if (choice == 0) {
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             picker.addCategory(Intent.CATEGORY_OPENABLE);
-            picker.setType("image/*");
+            picker.setType("*/*");
+            picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
             picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(picker, 2);
           } else {
@@ -135,6 +151,28 @@ public final class MainActivity extends Activity {
     cancelButton = icon(R.drawable.ic_cancel, "Cancel selection");
     cancelButton.setOnClickListener(v -> cancelSelection());
     toolbar.addView(cancelButton);
+    searchBar = new LinearLayout(this);
+    searchBar.setGravity(Gravity.CENTER_VERTICAL);
+    searchBar.setPadding(dp(12), 0, dp(4), 0);
+    searchInput = new EditText(this);
+    searchInput.setSingleLine(true);
+    searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+    searchInput.setHint("Search");
+    searchInput.setOnEditorActionListener((view, action, event) -> {
+      if (action == EditorInfo.IME_ACTION_SEARCH
+          || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+        if (event == null || event.getAction() == KeyEvent.ACTION_UP) submitSearch();
+        return true;
+      }
+      return false;
+    });
+    searchBar.addView(searchInput, new LinearLayout.LayoutParams(0, dp(52), 1));
+    clearSearch = icon(R.drawable.ic_cancel, "Clear and close search");
+    clearSearch.setImageTintList(ColorStateList.valueOf(searchInput.getCurrentTextColor()));
+    clearSearch.setOnClickListener(v -> closeSearch(true));
+    searchBar.addView(clearSearch);
+    searchBar.setVisibility(View.GONE);
+    shell.addView(searchBar, new LinearLayout.LayoutParams(-1, dp(52)));
     content = new FrameLayout(this);
     shell.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
     root.addView(shell);
@@ -146,9 +184,18 @@ public final class MainActivity extends Activity {
       to = state.getString("to", to);
       included = state.getString("included", included);
       excluded = state.getString("excluded", excluded);
-      contributors = state.getString("contributors", contributors);
+      Object savedContributors = state.get("contributors");
+      if (savedContributors instanceof ArrayList) {
+        ArrayList<String> saved = state.getStringArrayList("contributors");
+        if (saved != null) contributors = saved;
+      } else if (savedContributors instanceof String) {
+        contributors.clear();
+        for (String value : ((String) savedContributors).split(","))
+          if (!value.trim().isEmpty()) contributors.add(value.trim());
+      }
+      contributorDefault = state.getBoolean("contributor_default", false);
+      searchOpen = state.getBoolean("search_open", false);
       collection = state.getString("collection");
-      suggestedOnly = state.getBoolean("suggested_only", false);
       pendingPosition = state.getInt("browse_position", -1);
       pendingTop = state.getInt("browse_top", 0);
     }
@@ -156,6 +203,8 @@ public final class MainActivity extends Activity {
     if ((state != null && state.getBoolean("navigation_open"))
         || (state == null && getIntent().getBooleanExtra("show_navigation", false))) {
       toggleDrawer();
+      backToSidebar = state == null ? getIntent().getBooleanExtra("back_to_sidebar", false)
+          : state.getBoolean("back_to_sidebar", false);
     }
   }
 
@@ -167,10 +216,12 @@ public final class MainActivity extends Activity {
     state.putString("to", to);
     state.putString("included", included);
     state.putString("excluded", excluded);
-    state.putString("contributors", contributors);
+    state.putStringArrayList("contributors", new ArrayList<>(contributors));
+    state.putBoolean("contributor_default", contributorDefault);
+    state.putBoolean("search_open", searchOpen);
     state.putString("collection", collection);
-    state.putBoolean("suggested_only", suggestedOnly);
     state.putBoolean("navigation_open", drawer != null);
+    state.putBoolean("back_to_sidebar", backToSidebar);
     if (grid != null && adapter != null && adapter.requestGeneration == generation
         && grid.getChildCount() > 0) {
       state.putInt("browse_position", grid.getFirstVisiblePosition());
@@ -206,6 +257,11 @@ public final class MainActivity extends Activity {
     long revision = settings.prefs.getLong("revision", 0);
     boolean currentNsfw = session.nsfw();
     if (revision != settingsRevision || currentNsfw != nsfw) {
+      String currentContributor = settings.prefs.getString("contributor", "").trim();
+      if (!currentContributor.equals(defaultContributor)) {
+        defaultContributor = currentContributor;
+        if (contributorDefault && page.startsWith("Photos")) useDefaultContributor();
+      }
       settingsRevision = revision;
       nsfw = currentNsfw;
       session.close();
@@ -227,6 +283,10 @@ public final class MainActivity extends Activity {
     if (requestCode == 1 && resultCode == RESULT_OK) refreshBrowse();
     if (requestCode == 2 && resultCode == RESULT_OK && data != null)
       ManualUpload.start(this, data);
+    if (requestCode == 3) {
+      if (drawer == null) toggleDrawer();
+      backToSidebar = true;
+    }
   }
 
   @Override
@@ -278,12 +338,16 @@ public final class MainActivity extends Activity {
   }
 
   private void toggleDrawer() {
+    backToSidebar = false;
     if (drawer != null) {
       root.removeView(drawer);
       drawer = null;
       return;
     }
+
     drawer = new LinearLayout(this);
+    drawerSections.clear();
+    drawerHeaders.clear();
     drawer.setOrientation(LinearLayout.VERTICAL);
     boolean dark = "dark".equals(theme) || (!"light".equals(theme)
         && (getResources().getConfiguration().uiMode
@@ -295,7 +359,7 @@ public final class MainActivity extends Activity {
     options.setOrientation(LinearLayout.VERTICAL);
     scroll.addView(options);
     drawer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-    section(options, "Photos", new String[] {"Browse", "Archive", "Collections", "Contributors", "Tags", "Faces", "Trash"});
+    section(options, "Photos", new String[] {"Browse", "Collections", "Contributors", "Tags", "Faces", "Archive", "Trash"});
     section(options, "Text", new String[] {"Browse", "Trash"});
     section(options, "Review", new String[] {"Pending", "Tag Review", "Face Review", "Suggested Deletions"});
     bottomNav(drawer, "Ingest", R.drawable.ic_ingest);
@@ -308,24 +372,57 @@ public final class MainActivity extends Activity {
     root.addView(drawer, params);
   }
 
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent event) {
+    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+      drawerSwipeConsumed = false;
+      drawerDownX = event.getX();
+      drawerDownY = event.getY();
+    } else if (drawerSwipeConsumed) {
+      if (event.getActionMasked() == MotionEvent.ACTION_UP
+          || event.getActionMasked() == MotionEvent.ACTION_CANCEL) drawerSwipeConsumed = false;
+      return true;
+    } else if (drawer != null && event.getActionMasked() == MotionEvent.ACTION_MOVE
+        && event.getPointerCount() == 1) {
+      float dx = event.getX() - drawerDownX, dy = event.getY() - drawerDownY;
+      if (dx < -dp(48) && Math.abs(dx) > Math.abs(dy)) {
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        toggleDrawer();
+        drawerSwipeConsumed = true;
+        return true;
+      }
+    }
+    return super.dispatchTouchEvent(event);
+  }
+
   private void section(LinearLayout parent, String name, String[] children) {
     LinearLayout nested = new LinearLayout(this);
     nested.setOrientation(LinearLayout.VERTICAL);
-    TextView header = nav(parent, name, null, false);
+    String label = "Photos".equals(name) ? "Media" : name;
+    TextView header = nav(parent, label, null, false);
     header.setTypeface(Typeface.DEFAULT_BOLD);
-    header.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_chevron_right, 0, 0, 0);
     header.setCompoundDrawablePadding(dp(8));
-    header.setContentDescription(name + ", collapsed");
+    drawerSections.add(nested);
+    drawerHeaders.add(header);
     header.setOnClickListener(v -> {
       boolean show = nested.getVisibility() != View.VISIBLE;
-      nested.setVisibility(show ? View.VISIBLE : View.GONE);
-      header.setCompoundDrawablesWithIntrinsicBounds(
-          show ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right, 0, 0, 0);
-      header.setContentDescription(name + (show ? ", expanded" : ", collapsed"));
+      for (int i = 0; i < drawerSections.size(); i++)
+        setDrawerSection(i, show && drawerSections.get(i) == nested);
     });
     for (String child : children) nav(nested, child, name + " / " + child, true);
-    nested.setVisibility(View.GONE);
+    setDrawerSection(drawerSections.size() - 1, page.startsWith(name + " / "));
     parent.addView(nested);
+  }
+
+  private void setDrawerSection(int index, boolean expanded) {
+    drawerSections.get(index).setVisibility(expanded ? View.VISIBLE : View.GONE);
+    TextView header = drawerHeaders.get(index);
+    header.setCompoundDrawablesWithIntrinsicBounds(
+        expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right, 0, 0, 0);
+    header.setContentDescription(header.getText() + (expanded ? ", expanded" : ", collapsed"));
   }
 
   private void bottomNav(LinearLayout parent, String name, int icon) {
@@ -341,16 +438,24 @@ public final class MainActivity extends Activity {
     view.setTextSize(16);
     view.setGravity(Gravity.CENTER_VERTICAL);
     view.setPadding(dp(inset ? 40 : 20), 0, dp(12), 0);
+    if (target != null && target.equals(page)) {
+      view.setBackgroundColor(Color.argb(55, 80, 150, 180));
+      view.setTypeface(Typeface.DEFAULT_BOLD);
+      view.setSelected(true);
+    }
     parent.addView(view, new LinearLayout.LayoutParams(-1, dp(48)));
     if (target != null) view.setOnClickListener(v -> {
-      if ("Settings".equals(target)) startActivity(new Intent(this, SettingsActivity.class));
+      if ("Settings".equals(target)) startActivityForResult(new Intent(this, SettingsActivity.class), 3);
       else {
         toggleDrawer();
         if (!target.equals(page)) {
+          closeSearch(false);
           query = "";
           collection = null;
-          from = to = included = excluded = contributors = "";
-          suggestedOnly = false;
+          from = to = included = excluded = "";
+          contributors.clear();
+          contributorDefault = true;
+          if (target.startsWith("Photos")) useDefaultContributor();
         }
         showPage(target);
       }
@@ -368,6 +473,12 @@ public final class MainActivity extends Activity {
     rail = null;
     content.removeAllViews();
     boolean browse = page.endsWith(" / Browse") || page.equals("Photos / Archive");
+    searchInput.setHint("Search " + ("text".equals(kind) ? "texts" : "media"));
+    if (!searchInput.getText().toString().equals(query)) searchInput.setText(query);
+    clearSearch.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
+    searchBar.setVisibility(browse && searchOpen ? View.VISIBLE : View.GONE);
+    searchLastFirst = -1;
+    searchScrollActive = false;
     uploadButton.setVisibility(page.equals("Photos / Browse") ? View.VISIBLE : View.GONE);
     searchButton.setVisibility(browse ? View.VISIBLE : View.GONE);
     filterButton.setVisibility(browse ? View.VISIBLE : View.GONE);
@@ -396,7 +507,11 @@ public final class MainActivity extends Activity {
   void browseSelection(String type, String value) {
     if ("collection".equals(type)) collection = value;
     if ("tag".equals(type)) included = value;
-    if ("contributor".equals(type)) contributors = value;
+    if ("contributor".equals(type)) {
+      contributors.clear();
+      contributors.add(value);
+      contributorDefault = false;
+    }
     showPage("Photos / Browse");
   }
 
@@ -409,11 +524,36 @@ public final class MainActivity extends Activity {
   }
 
   void openItem(JSONObject item, String itemKind) {
+    openItem(item, itemKind, -1);
+  }
+
+  private void openItem(JSONObject item, String itemKind, int position) {
     Intent intent = new Intent(this, ItemActivity.class);
     intent.putExtra("id", item.optString("id", item.optString("item_id")));
     intent.putExtra("kind", itemKind);
-    intent.putExtra("date", item.optString("date", ""));
+    intent.putExtra("date", displayDate(item));
+    if ("media".equals(itemKind) && position >= 0 && adapter != null) {
+      JSONArray nearby = new JSONArray();
+      int start = Math.max(0, position / 30 * 30 - 30);
+      int end = Math.min(adapter.total, start + 90);
+      for (int i = start; i < end; i++) {
+        JSONObject entry = adapter.items.get(i);
+        if (entry != null) nearby.put(ArchiveSession.args("position", i,
+            "id", entry.optString("id"), "date", displayDate(entry)));
+      }
+
+      intent.putExtra("browse_position", position);
+      intent.putExtra("browse_total", adapter.total);
+      intent.putExtra("browse_arguments", browseArguments(0, false).toString());
+      intent.putExtra("browse_nearby", nearby.toString());
+    }
     startActivityForResult(intent, 1);
+  }
+
+  static String displayDate(JSONObject item) {
+    String source = item.optString("date_source");
+    return "file".equals(source) || "ingest".equals(source)
+        ? "No Date" : item.optString("date", "");
   }
 
   private JSONArray csv(String text) {
@@ -429,8 +569,8 @@ public final class MainActivity extends Activity {
         "include_nsfw", session.nsfw(), "collection_id", collection,
         "date_from", from.isEmpty() ? null : from, "date_to", to.isEmpty() ? null : to,
         "include_tags", csv(included), "exclude_tags", csv(excluded),
-        "contributors", csv(contributors), "chronological", "media".equals(kind),
-        "timeline", timeline, "deletion_suggested", suggestedOnly);
+        "contributors", new JSONArray(contributors), "chronological", "media".equals(kind),
+        "timeline", timeline);
   }
 
   private void showBrowse() {
@@ -448,7 +588,7 @@ public final class MainActivity extends Activity {
         if (!selected.add(itemId)) selected.remove(itemId);
         selectionToolbar();
         adapter.notifyDataSetChanged();
-      } else openItem(item, kind);
+      } else openItem(item, kind, position);
     });
     grid.setOnTouchListener((view, event) -> selectionTouch(event));
     content.addView(grid, new FrameLayout.LayoutParams(-1, -1));
@@ -457,23 +597,37 @@ public final class MainActivity extends Activity {
     browseStatus.setGravity(Gravity.CENTER);
     content.addView(browseStatus, new FrameLayout.LayoutParams(-1, -1));
     grid.setEmptyView(browseStatus);
+    TextView noDate = new TextView(this);
     if ("media".equals(kind)) {
+      noDate.setText("No Date");
+      noDate.setTextColor(Color.WHITE);
+      noDate.setTypeface(Typeface.DEFAULT_BOLD);
+      noDate.setBackgroundColor(0xe820191f);
+      noDate.setPadding(dp(12), dp(6), dp(12), dp(6));
+      noDate.setVisibility(View.GONE);
+      content.addView(noDate, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
       rail = new TimelineRail(this, position -> grid.setSelection(position - position % 3));
       rail.setVisibility(View.INVISIBLE);
       FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(132), -1, Gravity.END);
       content.addView(rail, params);
-      grid.setOnScrollListener(new AbsListView.OnScrollListener() {
-        @Override public void onScrollStateChanged(AbsListView view, int state) {}
-        @Override public void onScroll(AbsListView view, int first, int visible, int total) {
-          if (adapter == null || adapter.total == 0) return;
-          JSONObject item = adapter.items.get(first);
-          rail.update(adapter.years, adapter.total, first, item == null ? "" : item.optString("date"));
-          rail.setVisibility(View.VISIBLE);
-          handler.removeCallbacks(hideRail);
-          handler.postDelayed(hideRail, 2200);
-        }
-      });
     } else rail = null;
+    grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+      @Override public void onScrollStateChanged(AbsListView view, int state) {
+        searchScrollActive = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+      }
+      @Override public void onScroll(AbsListView view, int first, int visible, int total) {
+        int top = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
+        updateSearchForScroll(first, top);
+        if (rail == null || adapter == null || adapter.total == 0) return;
+        JSONObject item = adapter.items.get(first);
+        rail.update(adapter.years, adapter.total, first, item == null ? "" : displayDate(item));
+        int undated = adapter.undatedStart();
+        noDate.setVisibility(undated >= 0 && first >= undated ? View.VISIBLE : View.GONE);
+        rail.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideRail);
+        handler.postDelayed(hideRail, 2200);
+      }
+    });
     adapter.load(0, true);
   }
 
@@ -526,8 +680,18 @@ public final class MainActivity extends Activity {
 
   @Override
   public void onBackPressed() {
-    if (selecting && !selectionBusy) cancelSelection();
-    else if (!selectionBusy) super.onBackPressed();
+    if (selectionBusy) return;
+    if (selecting) {
+      cancelSelection();
+    } else if (drawer != null) {
+      if (backToSidebar) finish();
+      else toggleDrawer();
+    } else if ("Photos / Browse".equals(page) || "Text / Browse".equals(page)) {
+      finish();
+    } else {
+      toggleDrawer();
+      backToSidebar = true;
+    }
   }
 
   private boolean selectionTouch(MotionEvent event) {
@@ -801,6 +965,12 @@ public final class MainActivity extends Activity {
     }
   }
 
+  static boolean videoCover(JSONObject item) {
+    String name = item.isNull("cover_name") ? item.optString("name", "")
+        : item.optString("cover_name", "");
+    return ItemActivity.isVideo(name);
+  }
+
   private final class BrowseAdapter extends BaseAdapter {
     final Map<Integer, JSONObject> items = new HashMap<>();
     final Set<Integer> pending = new HashSet<>();
@@ -889,6 +1059,18 @@ public final class MainActivity extends Activity {
     @Override public Object getItem(int position) { return items.get(position); }
     @Override public long getItemId(int position) { return position; }
 
+    int undatedStart() {
+      int offset = 0;
+      if (years == null) return -1;
+      for (int i = 0; i < years.length(); i++) {
+        JSONObject entry = years.optJSONObject(i);
+        if (entry == null) continue;
+        if ("No Date".equals(entry.optString("year"))) return offset;
+        offset += entry.optInt("count");
+      }
+      return -1;
+    }
+
     @Override
     public View getView(int position, View recycled, ViewGroup parent) {
       JSONObject item = items.get(position);
@@ -905,6 +1087,13 @@ public final class MainActivity extends Activity {
           image.setContentDescription(item.optString("name", "Photo"));
           cell.addView(image, new FrameLayout.LayoutParams(-1, -1));
           session.preview(image, item.optString("id"), false);
+          if (videoCover(item)) {
+            ImageView play = new ImageView(MainActivity.this);
+            play.setImageResource(R.drawable.ic_video_play);
+            play.setContentDescription("Video");
+            cell.addView(play, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+          }
+
         } else {
           TextView label = new TextView(MainActivity.this);
           label.setTextColor(Color.WHITE);
@@ -925,23 +1114,69 @@ public final class MainActivity extends Activity {
           check.setBackgroundColor(0xff285da0);
           cell.addView(check, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP | Gravity.END));
         }
+        if ("media".equals(kind) && position == undatedStart()) {
+          TextView heading = new TextView(MainActivity.this);
+          heading.setText("No Date");
+          heading.setTextColor(Color.WHITE);
+          heading.setTypeface(Typeface.DEFAULT_BOLD);
+          heading.setBackgroundColor(0xe820191f);
+          heading.setPadding(dp(6), dp(4), dp(6), dp(4));
+          cell.addView(heading, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        }
       }
       return cell;
     }
   }
 
   private void search() {
-    EditText input = new EditText(this);
-    input.setSingleLine(true);
-    input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-    input.setHint("Search " + ("text".equals(kind) ? "texts" : "photos"));
-    input.setText(query);
-    new AlertDialog.Builder(this).setTitle("Search").setView(input)
-        .setNegativeButton("Cancel", null)
-        .setPositiveButton("Search", (dialog, which) -> {
-          query = input.getText().toString().trim();
-          showPage(page);
-        }).show();
+    searchOpen = true;
+    searchBar.setVisibility(View.VISIBLE);
+    searchInput.requestFocus();
+    ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+        .showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT);
+  }
+
+  private void submitSearch() {
+    query = searchInput.getText().toString().trim();
+    searchInput.clearFocus();
+    ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+        .hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+    showPage(page);
+  }
+
+  private void closeSearch(boolean refresh) {
+    boolean hadQuery = !query.isEmpty();
+    query = "";
+    searchOpen = false;
+    searchInput.setText("");
+    searchInput.clearFocus();
+    ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+        .hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+    searchBar.setVisibility(View.GONE);
+    if (refresh && hadQuery && grid != null) showPage(page);
+  }
+
+  void updateSearchForScroll(int first, int top) {
+    if (searchLastFirst >= 0 && searchScrollActive && !searchScrollAdjusting
+        && searchOpen && !query.isEmpty()) {
+      boolean down = first > searchLastFirst || (first == searchLastFirst && top < searchLastTop);
+      boolean up = first < searchLastFirst || (first == searchLastFirst && top > searchLastTop);
+      int visibility = down ? View.GONE : up ? View.VISIBLE : searchBar.getVisibility();
+      if (visibility != searchBar.getVisibility()) {
+        searchScrollAdjusting = true;
+        searchBar.setVisibility(visibility);
+        GridView scrollingGrid = grid;
+        grid.post(() -> {
+          if (grid == scrollingGrid) {
+            searchLastFirst = grid.getFirstVisiblePosition();
+            searchLastTop = grid.getChildCount() == 0 ? 0 : grid.getChildAt(0).getTop();
+          }
+          searchScrollAdjusting = false;
+        });
+      }
+    }
+    searchLastFirst = first;
+    searchLastTop = top;
   }
 
   private EditText filterInput(LinearLayout parent, String hint, String value) {
@@ -962,17 +1197,19 @@ public final class MainActivity extends Activity {
     EditText end = filterInput(form, "End date (YYYY-MM-DD)", to);
     EditText yes = filterInput(form, "Include all tags (comma separated)", included);
     EditText no = filterInput(form, "Exclude tags (comma separated)", excluded);
-    EditText people = filterInput(form, "Contributors (comma separated)", contributors);
-    CheckBox suggested = new CheckBox(this);
-    suggested.setText("Suggested deletions only");
-    suggested.setChecked(suggestedOnly);
-    form.addView(suggested);
+    ArrayList<String> draftContributors = new ArrayList<>(contributors);
+    boolean[] contributorChanged = {false};
+    Button people = new Button(this);
+    people.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_down, 0);
+    updateContributorLabel(people, draftContributors);
+    form.addView(people);
     ScrollView scroll = new ScrollView(this);
     scroll.addView(form);
-    new AlertDialog.Builder(this).setTitle("Filters").setView(scroll)
+    AlertDialog filters = new AlertDialog.Builder(this).setTitle("Filters").setView(scroll)
         .setNeutralButton("Clear", (d, w) -> {
-          from = to = included = excluded = contributors = "";
-          suggestedOnly = false;
+          from = to = included = excluded = "";
+          contributors.clear();
+          contributorDefault = false;
           collection = null;
           showPage(page);
         })
@@ -982,9 +1219,65 @@ public final class MainActivity extends Activity {
           to = end.getText().toString().trim();
           included = yes.getText().toString().trim();
           excluded = no.getText().toString().trim();
-          contributors = people.getText().toString().trim();
-          suggestedOnly = suggested.isChecked();
+          contributors = new ArrayList<>(draftContributors);
+          if (contributorChanged[0]) contributorDefault = false;
           showPage(page);
-        }).show();
+        }).create();
+    people.setOnClickListener(v -> {
+      people.setEnabled(false);
+      int requestGeneration = generation;
+      session.run(() -> session.call("contributors", ArchiveSession.args(
+          "include_nsfw", session.nsfw())), result -> {
+            if (generation != requestGeneration || !filters.isShowing()) return;
+            people.setEnabled(true);
+            ArrayList<String> names = new ArrayList<>();
+            JSONArray entries = result.optJSONArray("contributors");
+            if (entries != null) for (int i = 0; i < entries.length(); i++) {
+              String name = entries.optString(i);
+              if (!name.isEmpty() && !containsContributor(names, name)) names.add(name);
+            }
+            for (String name : draftContributors)
+              if (!containsContributor(names, name)) names.add(name);
+            if (names.isEmpty()) {
+              Toast.makeText(this, "No contributors available.", Toast.LENGTH_SHORT).show();
+              return;
+            }
+            boolean[] checked = new boolean[names.size()];
+            for (int i = 0; i < names.size(); i++)
+              checked[i] = containsContributor(draftContributors, names.get(i));
+            new AlertDialog.Builder(this).setTitle("Contributors")
+                .setMultiChoiceItems(names.toArray(new String[0]), checked,
+                    (dialog, which, selected) -> checked[which] = selected)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Done", (dialog, which) -> {
+                  ArrayList<String> choices = new ArrayList<>();
+                  for (int i = 0; i < checked.length; i++) if (checked[i]) choices.add(names.get(i));
+                  if (!choices.equals(draftContributors)) contributorChanged[0] = true;
+                  draftContributors.clear();
+                  draftContributors.addAll(choices);
+                  updateContributorLabel(people, draftContributors);
+                }).show();
+          }, error -> {
+            if (generation != requestGeneration || !filters.isShowing()) return;
+            people.setEnabled(true);
+            session.reportFailure(error);
+          });
+    });
+    filters.show();
+  }
+
+  private void useDefaultContributor() {
+    contributors.clear();
+    if (defaultContributor != null && !defaultContributor.isEmpty()) contributors.add(defaultContributor);
+    contributorDefault = true;
+  }
+
+  private static boolean containsContributor(List<String> names, String name) {
+    for (String entry : names) if (entry.equalsIgnoreCase(name)) return true;
+    return false;
+  }
+
+  private static void updateContributorLabel(Button button, List<String> names) {
+    button.setText(names.isEmpty() ? "Contributors: All" : "Contributors: " + String.join(", ", names));
   }
 }

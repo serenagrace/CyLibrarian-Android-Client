@@ -1,52 +1,140 @@
 package io.serenegrace.cylibrarian;
 
 import android.content.Context;
+import android.graphics.Matrix;
+import android.graphics.drawable.Drawable;
+import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.widget.ImageView;
+import java.util.function.IntConsumer;
 
 final class ZoomImageView extends ImageView {
   private final ScaleGestureDetector scaleDetector;
-  private float zoom = 1;
-  private float lastX, lastY;
+  private final GestureDetector tapDetector;
+  private final Matrix transform = new Matrix();
+  private float zoom = 1, centerX, centerY;
+  private float lastX, lastY, downX, downY;
+  private int activePointer = -1;
+  private boolean scaledGesture, scaling;
+  private IntConsumer swipe;
 
   ZoomImageView(Context context) {
     super(context);
-    setScaleType(ScaleType.FIT_CENTER);
+    setScaleType(ScaleType.MATRIX);
     scaleDetector = new ScaleGestureDetector(context,
         new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+          @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+            scaling = true;
+            scaledGesture = true;
+            return true;
+          }
+
           @Override public boolean onScale(ScaleGestureDetector detector) {
-            zoom = Math.max(1, Math.min(5, zoom * detector.getScaleFactor()));
-            setScaleX(zoom);
-            setScaleY(zoom);
-            constrain();
+            zoomAt(zoom * detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
             return true;
           }
         });
+    tapDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+      @Override public boolean onDown(MotionEvent event) { return true; }
+      @Override public boolean onSingleTapConfirmed(MotionEvent event) { return performClick(); }
+      @Override public boolean onDoubleTap(MotionEvent event) {
+        scaledGesture = true;
+        zoomAt(zoom > 1.01f ? 1 : 2.5f, event.getX(), event.getY());
+        return true;
+      }
+    });
   }
 
-  private void constrain() {
-    float x = getWidth() * (zoom - 1) / 2;
-    float y = getHeight() * (zoom - 1) / 2;
-    setTranslationX(Math.max(-x, Math.min(x, getTranslationX())));
-    setTranslationY(Math.max(-y, Math.min(y, getTranslationY())));
+  void setSwipeListener(IntConsumer listener) {
+    swipe = listener;
+  }
+
+  @Override public void setImageDrawable(Drawable drawable) {
+    super.setImageDrawable(drawable);
+    if (transform != null) updateTransform();
+  }
+
+  @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+    super.onSizeChanged(width, height, oldWidth, oldHeight);
+    centerX = oldWidth > 0 ? width / 2f + (centerX - oldWidth / 2f) * width / oldWidth : width / 2f;
+    centerY = oldHeight > 0 ? height / 2f + (centerY - oldHeight / 2f) * height / oldHeight : height / 2f;
+    updateTransform();
+  }
+
+  private void zoomAt(float value, float x, float y) {
+    float next = Math.max(1, Math.min(5, value));
+    float ratio = next / zoom;
+    centerX = x + (centerX - x) * ratio;
+    centerY = y + (centerY - y) * ratio;
+    zoom = next;
+    updateTransform();
+  }
+
+  private void updateTransform() {
+    Drawable drawable = getDrawable();
+    if (drawable == null || getWidth() == 0 || getHeight() == 0
+        || drawable.getIntrinsicWidth() <= 0 || drawable.getIntrinsicHeight() <= 0) return;
+    float width = drawable.getIntrinsicWidth(), height = drawable.getIntrinsicHeight();
+    float scale = Math.min(getWidth() / width, getHeight() / height) * zoom;
+    float scaledWidth = width * scale, scaledHeight = height * scale;
+    centerX = scaledWidth <= getWidth() ? getWidth() / 2f
+        : Math.max(getWidth() - scaledWidth / 2, Math.min(scaledWidth / 2, centerX));
+    centerY = scaledHeight <= getHeight() ? getHeight() / 2f
+        : Math.max(getHeight() - scaledHeight / 2, Math.min(scaledHeight / 2, centerY));
+    transform.setScale(scale, scale);
+    transform.postTranslate(centerX - scaledWidth / 2, centerY - scaledHeight / 2);
+    setImageMatrix(transform);
   }
 
   @Override public boolean onTouchEvent(MotionEvent event) {
+    int action = event.getActionMasked();
+    if (action == MotionEvent.ACTION_DOWN) {
+      activePointer = event.getPointerId(0);
+      downX = lastX = event.getX();
+      downY = lastY = event.getY();
+      scaledGesture = zoom > 1.01f;
+      scaling = false;
+    } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+      scaledGesture = true;
+    }
+    tapDetector.onTouchEvent(event);
     scaleDetector.onTouchEvent(event);
-    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-      lastX = event.getX();
-      lastY = event.getY();
-      return true;
+    if (action == MotionEvent.ACTION_MOVE) {
+      int index = event.findPointerIndex(activePointer);
+      if (index >= 0) {
+        float x = event.getX(index), y = event.getY(index);
+        if (!scaleDetector.isInProgress() && !scaling && zoom > 1) {
+          centerX += x - lastX;
+          centerY += y - lastY;
+          updateTransform();
+        }
+        lastX = x;
+        lastY = y;
+        scaling = scaleDetector.isInProgress();
+      }
+    } else if (action == MotionEvent.ACTION_POINTER_UP) {
+      int lifted = event.getActionIndex();
+      if (event.getPointerId(lifted) == activePointer) {
+        int next = lifted == 0 ? 1 : 0;
+        activePointer = event.getPointerId(next);
+      }
+      int index = event.findPointerIndex(activePointer);
+      if (index >= 0) {
+        lastX = event.getX(index);
+        lastY = event.getY(index);
+      }
+      scaling = false;
+    } else if (action == MotionEvent.ACTION_UP) {
+      float dx = event.getX() - downX, dy = event.getY() - downY;
+      float threshold = 64 * getResources().getDisplayMetrics().density;
+      if (swipe != null && !scaledGesture && zoom <= 1.01f && Math.abs(dx) >= threshold
+          && Math.abs(dx) > Math.abs(dy) * 1.5f) swipe.accept(dx < 0 ? 1 : -1);
+      activePointer = -1;
+    } else if (action == MotionEvent.ACTION_CANCEL) {
+      activePointer = -1;
+      scaling = false;
     }
-    if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !scaleDetector.isInProgress()) {
-      setTranslationX(getTranslationX() + (event.getX() - lastX) * zoom);
-      setTranslationY(getTranslationY() + (event.getY() - lastY) * zoom);
-      constrain();
-      lastX = event.getX();
-      lastY = event.getY();
-    }
-    if (event.getActionMasked() == MotionEvent.ACTION_UP) performClick();
     return true;
   }
 

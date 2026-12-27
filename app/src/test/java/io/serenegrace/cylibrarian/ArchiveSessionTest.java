@@ -100,6 +100,64 @@ public class ArchiveSessionTest {
         session.preview(cached, id, false);
         assertTrue(hasBitmap(cached));
         assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS));
+        session.close();
+        ArchiveSession reopened = new ArchiveSession(activity);
+        apiField.set(reopened, new ArchiveApi(origin, "", new OkHttpClient()));
+        try {
+          ImageView persisted = new ImageView(activity);
+          reopened.preview(persisted, id, false);
+          for (int attempt = 0; attempt < 100 && !hasBitmap(persisted); attempt++) {
+            Thread.sleep(20);
+            shadowOf(Looper.getMainLooper()).idle();
+          }
+          assertTrue(hasBitmap(persisted));
+          assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS));
+        } finally {
+          reopened.close();
+        }
+      } finally {
+        session.close();
+      }
+    }
+  }
+
+  @Test
+  public void retriesTransientPreviewErrorsAndMarksPermanentFailures() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+          server.enqueue(new MockResponse().setResponseCode(204)
+              .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+          server.enqueue(new MockResponse().setResponseCode(503));
+          byte[] png = Base64.getDecoder().decode(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lX8AAAAASUVORK5CYII=");
+          server.enqueue(new MockResponse().setBody(new Buffer().write(png)));
+          server.enqueue(new MockResponse().setResponseCode(404));
+          server.start();
+          Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+          ArchiveSession session = new ArchiveSession(activity);
+          Field apiField = ArchiveSession.class.getDeclaredField("api");
+          apiField.setAccessible(true);
+          apiField.set(session, new ArchiveApi(server.url("/").toString().replaceAll("/$", ""),
+              "", new OkHttpClient()));
+          try {
+            ImageView retried = new ImageView(activity);
+            retried.setContentDescription("Photo");
+            session.preview(retried, "00000000-0000-0000-0000-000000000001", false);
+            for (int attempt = 0; attempt < 150 && !hasBitmap(retried); attempt++) {
+              Thread.sleep(20);
+              shadowOf(Looper.getMainLooper()).idle();
+            }
+            assertTrue(hasBitmap(retried));
+            ImageView failed = new ImageView(activity);
+            failed.setContentDescription("Other photo");
+            session.preview(failed, "00000000-0000-0000-0000-000000000002", false);
+            for (int attempt = 0; attempt < 150
+                && !failed.getContentDescription().toString().contains("preview unavailable"); attempt++) {
+              Thread.sleep(20);
+              shadowOf(Looper.getMainLooper()).idle();
+            }
+            assertTrue(failed.getContentDescription().toString().contains("preview unavailable"));
+            assertNotNull(failed.getDrawable());
+            assertTrue(server.getRequestCount() == 4);
       } finally {
         session.close();
       }

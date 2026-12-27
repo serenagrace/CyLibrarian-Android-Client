@@ -46,7 +46,7 @@ final class ManualUpload {
       Toast.makeText(app, "A manual upload is already running.", Toast.LENGTH_LONG).show();
       return;
     }
-    Toast.makeText(app, "Uploading selected photos. Keep Canalave open until finished.", Toast.LENGTH_LONG).show();
+    Toast.makeText(app, "Uploading selected media. Keep Canalave open until finished.", Toast.LENGTH_LONG).show();
     new Thread(() -> {
       int[] result;
       try {
@@ -73,7 +73,7 @@ final class ManualUpload {
     for (Uri uri : uris) {
       try {
         String name = filename(resolver, uri);
-        if (!BatchUpload.imageName(name)) continue;
+        if (!BatchUpload.mediaName(name)) continue;
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         long size = 0;
         try (InputStream input = resolver.openInputStream(uri)) {
