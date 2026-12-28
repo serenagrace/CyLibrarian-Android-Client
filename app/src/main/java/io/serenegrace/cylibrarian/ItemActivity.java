@@ -19,11 +19,14 @@ import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.webkit.MimeTypeMap;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.ImageButton;
+import android.widget.FrameLayout;
+import android.widget.ProgressBar;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
 import android.widget.PopupWindow;
@@ -57,6 +60,7 @@ public final class ItemActivity extends Activity {
   private boolean favorite, archived;
   private BrowseNavigator navigator;
   private int browsePosition = -1, loadRevision, activeActions;
+  private int incomingDirection;
   private boolean navigationPending;
 
   private JSONObject mutate(String operation, JSONObject arguments) throws Exception {
@@ -69,6 +73,7 @@ public final class ItemActivity extends Activity {
     setTheme(android.R.style.Theme_Material_NoActionBar);
     Appearance.applyAccent(this);
     super.onCreate(state);
+    getWindow().setWindowAnimations(R.style.CanalaveTransitions);
     id = getIntent().getStringExtra("id");
     kind = getIntent().getStringExtra("kind");
     date = getIntent().getStringExtra("date");
@@ -185,6 +190,10 @@ public final class ItemActivity extends Activity {
   private void load() {
     String itemId = id;
     int expected = ++loadRevision;
+    if (item == null) {
+      body.removeAllViews();
+      body.addView(new ProgressBar(this), new LinearLayout.LayoutParams(dp(40), dp(40)));
+    }
     session.run(() -> {
       JSONObject loaded = session.call("item", ArchiveSession.args("item_id", itemId,
           "include_nsfw", session.nsfw(), "nsfw_only",
@@ -216,13 +225,26 @@ public final class ItemActivity extends Activity {
         viewer.setSwipeListener(this::navigate);
         image = viewer;
         image.setContentDescription(item.optString("name", "Photo"));
-        body.addView(image, new LinearLayout.LayoutParams(-1, -1));
+        ProgressBar loading = mediaFrame(viewer);
+        viewer.setImageReadyListener(() -> loading.setVisibility(View.GONE));
         session.preview(image, id, false);
         loadFullImage(image, id);
+      }
+      if (incomingDirection != 0 && body.getChildCount() > 0) {
+        View incoming = body.getChildAt(0);
+        incoming.setTranslationX(incomingDirection * body.getWidth());
+        incoming.animate().translationX(0).setDuration(200).start();
+        incomingDirection = 0;
       }
       updateActionState();
     }, error -> {
       if (expected != loadRevision || !itemId.equals(id)) return;
+      if (item == null) {
+        body.removeAllViews();
+        Button retry = flat("Could not load item. Tap to retry.");
+        retry.setOnClickListener(v -> load());
+        body.addView(retry);
+      }
       updateActionState();
       session.reportFailure(error);
     });
@@ -259,6 +281,7 @@ public final class ItemActivity extends Activity {
     session.run(() -> navigator.neighbor(session, currentPosition, currentId, direction), next -> {
       navigationPending = false;
       if (next != null) {
+        incomingDirection = direction;
         browsePosition = currentPosition + direction;
         id = next.optString("id");
         date = next.optString("date", "");
@@ -285,6 +308,15 @@ public final class ItemActivity extends Activity {
     return name.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|m4v|mov|webm|mkv|avi|mpg|mpeg|3gp|mts|m2ts|wmv)$");
   }
 
+  private ProgressBar mediaFrame(View media) {
+    FrameLayout frame = new FrameLayout(this);
+    frame.addView(media, new FrameLayout.LayoutParams(-1, -1));
+    ProgressBar loading = new ProgressBar(this);
+    frame.addView(loading, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
+    body.addView(frame, new LinearLayout.LayoutParams(-1, -1));
+    return loading;
+  }
+
   private void playVideo() {
     VideoView playerView = new VideoView(this);
     String itemId = id;
@@ -294,28 +326,47 @@ public final class ItemActivity extends Activity {
     playerView.setMediaController(controls);
     playerView.setOnTouchListener(new View.OnTouchListener() {
       float x, y;
-      boolean multiTouch;
+      boolean multiTouch, dragging;
       @Override public boolean onTouch(View view, MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-          x = event.getX();
-          y = event.getY();
+          x = event.getRawX();
+          y = event.getRawY();
           multiTouch = false;
-        } else if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) multiTouch = true;
+          dragging = false;
+          view.animate().cancel();
+          view.setTranslationX(0);
+        } else if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) {
+          multiTouch = true;
+          dragging = false;
+          view.setTranslationX(0);
+        } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !multiTouch && navigator != null) {
+          float dx = event.getRawX() - x, dy = event.getRawY() - y;
+          if (dragging || (Math.abs(dx) > ViewConfiguration.get(ItemActivity.this).getScaledTouchSlop()
+              && Math.abs(dx) > Math.abs(dy) * 1.5f)) {
+            dragging = true;
+            view.setTranslationX(dx);
+          }
+        }
         else if (event.getActionMasked() == MotionEvent.ACTION_UP && !multiTouch) {
-          float dx = event.getX() - x, dy = event.getY() - y;
+          float dx = event.getRawX() - x, dy = event.getRawY() - y;
+          view.animate().translationX(0).setDuration(180).start();
           if (navigator != null && Math.abs(dx) >= dp(64) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
             navigate(dx < 0 ? 1 : -1);
             return true;
           }
+          if (dragging) return true;
           view.performClick();
           if (controls.isShowing()) controls.hide();
           else controls.show();
+        } else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+          view.animate().translationX(0).setDuration(180).start();
         }
         return true;
       }
     });
-    body.addView(playerView, new LinearLayout.LayoutParams(-1, -1));
+    ProgressBar loading = mediaFrame(playerView);
     playerView.setOnErrorListener((player, what, extra) -> {
+      loading.setVisibility(View.GONE);
       toast("Could not play this video.");
       return true;
     });
@@ -325,7 +376,10 @@ public final class ItemActivity extends Activity {
       return new VideoSource(Uri.parse(api.mediaUrl(itemId, session.nsfw())), headers);
     }, source -> {
       if (video != playerView) return;
-      playerView.setOnPreparedListener(player -> playerView.start());
+      playerView.setOnPreparedListener(player -> {
+        loading.setVisibility(View.GONE);
+        playerView.start();
+      });
       playerView.setVideoURI(source.uri, source.headers);
     });
   }

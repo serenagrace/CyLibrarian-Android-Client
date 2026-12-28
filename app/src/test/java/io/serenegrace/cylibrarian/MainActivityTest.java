@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.MotionEvent;
 import android.os.Bundle;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -42,6 +43,56 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class MainActivityTest {
+  @Test
+  public void drawerTracksReversibleSwipeBeforeClosing() throws Exception {
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    View root = activity.findViewById(android.R.id.content);
+    find(root, "Open navigation", true).performClick();
+    Field drawerField = MainActivity.class.getDeclaredField("drawer");
+    drawerField.setAccessible(true);
+    View drawer = (View) drawerField.get(activity);
+    long time = android.os.SystemClock.uptimeMillis();
+    MotionEvent down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, activity.dp(250), 100, 0);
+    MotionEvent left = MotionEvent.obtain(time, time + 10, MotionEvent.ACTION_MOVE, activity.dp(170), 100, 0);
+    MotionEvent reverse = MotionEvent.obtain(time, time + 20, MotionEvent.ACTION_MOVE, activity.dp(230), 100, 0);
+    MotionEvent up = MotionEvent.obtain(time, time + 30, MotionEvent.ACTION_UP, activity.dp(230), 100, 0);
+    activity.dispatchTouchEvent(down);
+    activity.dispatchTouchEvent(left);
+    assertEquals(-activity.dp(80), drawer.getTranslationX(), 1);
+    activity.dispatchTouchEvent(reverse);
+    assertEquals(-activity.dp(20), drawer.getTranslationX(), 1);
+    activity.dispatchTouchEvent(up);
+    assertSame(drawer, drawerField.get(activity));
+    down.recycle();
+    left.recycle();
+    reverse.recycle();
+    up.recycle();
+  }
+
+  @Test
+  public void pullAtTopRefreshesBrowse() throws Exception {
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    Method touch = MainActivity.class.getDeclaredMethod("selectionTouch", MotionEvent.class);
+    touch.setAccessible(true);
+    Field spinnerField = MainActivity.class.getDeclaredField("pullSpinner");
+    spinnerField.setAccessible(true);
+    Field generationField = MainActivity.class.getDeclaredField("generation");
+    generationField.setAccessible(true);
+    int generation = generationField.getInt(activity);
+    long time = android.os.SystemClock.uptimeMillis();
+    MotionEvent down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, activity.dp(30), activity.dp(20), 0);
+    MotionEvent move = MotionEvent.obtain(time, time + 10, MotionEvent.ACTION_MOVE, activity.dp(30), activity.dp(120), 0);
+    MotionEvent up = MotionEvent.obtain(time, time + 20, MotionEvent.ACTION_UP, activity.dp(30), activity.dp(120), 0);
+    touch.invoke(activity, down);
+    touch.invoke(activity, move);
+    assertEquals(View.VISIBLE, ((View) spinnerField.get(activity)).getVisibility());
+    touch.invoke(activity, up);
+    assertTrue(generationField.getInt(activity) > generation);
+    down.recycle();
+    move.recycle();
+    up.recycle();
+  }
+
   private void waitFor(BooleanSupplier condition) throws Exception {
     for (int i = 0; i < 200; i++) {
       org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();

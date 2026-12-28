@@ -99,4 +99,20 @@ public class ZoomImageViewTest {
     touch(view, 4100, 4130, MotionEvent.ACTION_UP, 180, 180);
     assertEquals(fit, scale(view), 0.001f);
   }
+
+  @Test public void swipeFollowsFingerAndCanBeReversed() {
+    Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+    ZoomImageView view = new ZoomImageView(activity);
+    view.layout(0, 0, 400, 400);
+    view.setImageBitmap(Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888));
+    List<Integer> swipes = new ArrayList<>();
+    view.setSwipeListener(swipes::add);
+    touch(view, 1000, 1000, MotionEvent.ACTION_DOWN, 300, 200);
+    touch(view, 1000, 1020, MotionEvent.ACTION_MOVE, 180, 200);
+    assertEquals(-120f, view.getTranslationX(), 0.001f);
+    touch(view, 1000, 1040, MotionEvent.ACTION_MOVE, 280, 200);
+    assertEquals(-20f, view.getTranslationX(), 0.001f);
+    touch(view, 1000, 1060, MotionEvent.ACTION_UP, 280, 200);
+    assertTrue(swipes.isEmpty());
+  }
 }

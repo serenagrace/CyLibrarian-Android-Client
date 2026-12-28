@@ -74,6 +74,7 @@ public final class SettingsActivity extends Activity {
     else setTheme(android.R.style.Theme_Material_Light_NoActionBar);
     Appearance.applyAccent(this);
     super.onCreate(state);
+    getWindow().setWindowAnimations(R.style.CanalaveTransitions);
     settings = new Settings(this);
     updates = new UpdateManager(this);
     certificates = new CertificateDownload(this);

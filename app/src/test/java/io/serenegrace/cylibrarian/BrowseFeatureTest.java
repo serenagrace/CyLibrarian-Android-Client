@@ -43,6 +43,18 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28)
 public class BrowseFeatureTest {
+  @Test public void bulkRemovalChoosesSurvivingVisibleOrPreviousAnchor() {
+    Map<Integer, String> loaded = new HashMap<>();
+    for (int i = 0; i < 15; i++) loaded.put(i, id(i));
+    Set<String> removed = new HashSet<>();
+    for (int i = 0; i < 8; i++) removed.add(id(i));
+    removed.add(id(9));
+    removed.add(id(10));
+    assertEquals(11, BrowseSelection.anchor(loaded, removed, 9, 11));
+    removed.add(id(11));
+    assertEquals(8, BrowseSelection.anchor(loaded, removed, 9, 11));
+  }
+
   private static Object field(Object target, String name) throws Exception {
     Field field = target.getClass().getDeclaredField(name);
     field.setAccessible(true);
@@ -118,8 +130,11 @@ public class BrowseFeatureTest {
         if (operation.equals("tag") || operation.equals("collection-change")
             || operation.equals("item-trash")) {
           operations.add(operation + ":" + args.optString("item_id"));
-          return json(new JSONObject().put("found",
-              !(failSecond && args.optString("item_id").equals(id(1)))));
+          JSONObject result = new JSONObject().put("found",
+              !(failSecond && args.optString("item_id").equals(id(1))));
+          if (operation.equals("tag")) result.put("applied_tags",
+              new JSONArray().put(args.optString("tag_name"))).put("marked_nsfw", false);
+          return json(result);
         }
         if (operation.equals("collections"))
           return json(new JSONObject().put("collections", new JSONArray()
@@ -186,8 +201,8 @@ public class BrowseFeatureTest {
       assertNotNull(field(activity, "drawer"));
       down.recycle(); vertical.recycle(); up.recycle();
       down = MotionEvent.obtain(now + 100, now + 100, MotionEvent.ACTION_DOWN, 200 * density, 100 * density, 0);
-      MotionEvent left = MotionEvent.obtain(now + 100, now + 120, MotionEvent.ACTION_MOVE, 100 * density, 100 * density, 0);
-      up = MotionEvent.obtain(now + 100, now + 130, MotionEvent.ACTION_UP, 100 * density, 100 * density, 0);
+      MotionEvent left = MotionEvent.obtain(now + 100, now + 120, MotionEvent.ACTION_MOVE, 30 * density, 100 * density, 0);
+      up = MotionEvent.obtain(now + 100, now + 130, MotionEvent.ACTION_UP, 30 * density, 100 * density, 0);
       activity.dispatchTouchEvent(down);
       activity.dispatchTouchEvent(left);
       activity.dispatchTouchEvent(up);
@@ -558,6 +573,44 @@ public class BrowseFeatureTest {
     try { return field(target, name); } catch (Exception error) { throw new AssertionError(error); }
   }
 
+  @Test public void trashKeepsFilteredBrowseLoaded() throws Exception {
+    filteredMutationKeepsBrowseLoaded("item-trash", "", true);
+  }
+
+  @Test public void taggingKeepsFilteredBrowseLoaded() throws Exception {
+    filteredMutationKeepsBrowseLoaded("tag", "test", false);
+  }
+
+  private void filteredMutationKeepsBrowseLoaded(String operation, String tag, boolean removes) throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        activity.showPage("Text / Browse");
+        Object adapter = field(activity, "adapter");
+        @SuppressWarnings("unchecked") Map<Integer, JSONObject> items =
+            (Map<Integer, JSONObject>) field(adapter, "items");
+        waitFor(() -> items.size() >= 30);
+        set(activity, "query", "shirt");
+        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) field(activity, "selected");
+        selected.add(id(0));
+        set(activity, "selecting", true);
+        int requests = Collections.frequency(dispatcher.operations, "browse");
+        invoke(activity, "applySelection", new Class<?>[] {String.class, String.class, boolean.class}, operation, tag, removes);
+        waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
+        assertSame(adapter, field(activity, "adapter"));
+        assertEquals(id(removes ? 1 : 0), items.get(0).optString("id"));
+        assertEquals(requests, Collections.frequency(dispatcher.operations, "browse"));
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    }
+  }
+
   @Test public void bulkPartialFailureLeavesFailedItemsSelected() throws Exception {
     try (MockWebServer server = new MockWebServer()) {
       Server dispatcher = new Server();
@@ -574,7 +627,7 @@ public class BrowseFeatureTest {
         selected.add(id(1));
         selected.add(id(2));
         set(activity, "selecting", true);
-        invoke(activity, "applySelection", new Class<?>[] {String.class, String.class}, "tag", "test");
+        invoke(activity, "applySelection", new Class<?>[] {String.class, String.class, boolean.class}, "tag", "test", false);
         waitFor(() -> !(boolean) uncheckedField(activity, "selectionBusy"));
         assertEquals(Collections.singleton(id(1)), selected);
         for (int i = 0; i < 3; i++) assertTrue(dispatcher.operations.contains("tag:" + id(i)));
