@@ -309,12 +309,12 @@ public final class SettingsActivity extends Activity {
 
   private void showDeveloperOptions(LinearLayout parent) {
     Button nsfw = new Button(this);
-    nsfw.setText("Include NSFW items: "
+    nsfw.setText("NSFW-only mode: "
         + (settings.prefs.getBoolean("include_nsfw", false) ? "On" : "Off"));
     nsfw.setOnClickListener(v -> {
       boolean enabled = !settings.prefs.getBoolean("include_nsfw", false);
       settings.prefs.edit().putBoolean("include_nsfw", enabled).apply();
-      nsfw.setText("Include NSFW items: " + (enabled ? "On" : "Off"));
+      nsfw.setText("NSFW-only mode: " + (enabled ? "On" : "Off"));
     });
     parent.addView(nsfw);
   }

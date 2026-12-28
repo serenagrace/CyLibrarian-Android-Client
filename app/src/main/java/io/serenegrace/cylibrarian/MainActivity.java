@@ -39,6 +39,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
+  private static final int BROWSE_COLUMNS = 3;
   private ArchiveSession session;
   private FrameLayout root, content;
   private LinearLayout drawer, toolbar, searchBar;
@@ -75,6 +76,7 @@ public final class MainActivity extends Activity {
   private int topInset, bottomInset;
   private boolean searchOpen, searchScrollActive, searchScrollAdjusting;
   private int searchLastFirst = -1, searchLastTop;
+  private int searchScrollDistance;
   private final ArrayList<LinearLayout> drawerSections = new ArrayList<>();
   private final ArrayList<TextView> drawerHeaders = new ArrayList<>();
 
@@ -491,6 +493,7 @@ public final class MainActivity extends Activity {
     searchBar.setVisibility(browse && searchOpen ? View.VISIBLE : View.GONE);
     searchLastFirst = -1;
     searchScrollActive = false;
+    searchScrollDistance = 0;
     uploadButton.setVisibility(page.equals("Photos / Browse") ? View.VISIBLE : View.GONE);
     searchButton.setVisibility(browse ? View.VISIBLE : View.GONE);
     filterButton.setVisibility(browse ? View.VISIBLE : View.GONE);
@@ -543,6 +546,7 @@ public final class MainActivity extends Activity {
     Intent intent = new Intent(this, ItemActivity.class);
     intent.putExtra("id", item.optString("id", item.optString("item_id")));
     intent.putExtra("kind", itemKind);
+    intent.putExtra("review_context", page.startsWith("Review / "));
     intent.putExtra("date", displayDate(item));
     if ("media".equals(itemKind) && position >= 0 && adapter != null) {
       JSONArray nearby = new JSONArray();
@@ -578,7 +582,7 @@ public final class MainActivity extends Activity {
 
   private JSONObject browseArguments(int offset, boolean timeline) {
     return ArchiveSession.args("item_kind", kind, "query", query, "offset", offset,
-        "include_nsfw", session.nsfw(), "collection_id", collection,
+        "include_nsfw", session.nsfw(), "nsfw_only", session.nsfw(), "collection_id", collection,
         "date_from", from.isEmpty() ? null : from, "date_to", to.isEmpty() ? null : to,
         "include_tags", csv(included), "exclude_tags", csv(excluded),
         "contributors", new JSONArray(contributors), "chronological", "media".equals(kind),
@@ -587,7 +591,7 @@ public final class MainActivity extends Activity {
 
   private void showBrowse() {
     grid = new GridView(this);
-    grid.setNumColumns(3);
+    grid.setNumColumns(BROWSE_COLUMNS);
     grid.setVerticalSpacing(dp(2));
     grid.setHorizontalSpacing(dp(2));
     adapter = new BrowseAdapter(generation);
@@ -618,7 +622,7 @@ public final class MainActivity extends Activity {
       noDate.setPadding(dp(12), dp(6), dp(12), dp(6));
       noDate.setVisibility(View.GONE);
       content.addView(noDate, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-      rail = new TimelineRail(this, position -> grid.setSelection(position - position % 3));
+      rail = new TimelineRail(this, position -> grid.setSelection(position - position % BROWSE_COLUMNS));
       rail.setVisibility(View.INVISIBLE);
       FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(132), -1, Gravity.END);
       content.addView(rail, params);
@@ -626,6 +630,7 @@ public final class MainActivity extends Activity {
     grid.setOnScrollListener(new AbsListView.OnScrollListener() {
       @Override public void onScrollStateChanged(AbsListView view, int state) {
         searchScrollActive = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+        if (!searchScrollActive) searchScrollDistance = 0;
       }
       @Override public void onScroll(AbsListView view, int first, int visible, int total) {
         int top = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
@@ -1171,10 +1176,18 @@ public final class MainActivity extends Activity {
   void updateSearchForScroll(int first, int top) {
     if (searchLastFirst >= 0 && searchScrollActive && !searchScrollAdjusting
         && searchOpen && !query.isEmpty()) {
-      boolean down = first > searchLastFirst || (first == searchLastFirst && top < searchLastTop);
-      boolean up = first < searchLastFirst || (first == searchLastFirst && top > searchLastTop);
-      int visibility = down ? View.GONE : up ? View.VISIBLE : searchBar.getVisibility();
+      int columns = grid.getNumColumns();
+      if (columns <= 0) columns = BROWSE_COLUMNS;
+      int rowHeight = grid.getChildCount() == 0 ? dp(120)
+          : grid.getChildAt(0).getHeight() + grid.getVerticalSpacing();
+      if (rowHeight <= 0) rowHeight = dp(120);
+      int delta = (first / columns - searchLastFirst / columns) * rowHeight
+          + searchLastTop - top;
+      searchScrollDistance = Math.max(-dp(48), Math.min(dp(48), searchScrollDistance + delta));
+      int visibility = searchScrollDistance >= dp(48) ? View.GONE
+          : searchScrollDistance <= -dp(48) ? View.VISIBLE : searchBar.getVisibility();
       if (visibility != searchBar.getVisibility()) {
+        searchScrollDistance = 0;
         searchScrollAdjusting = true;
         searchBar.setVisibility(visibility);
         GridView scrollingGrid = grid;
@@ -1239,7 +1252,7 @@ public final class MainActivity extends Activity {
       people.setEnabled(false);
       int requestGeneration = generation;
       session.run(() -> session.call("contributors", ArchiveSession.args(
-          "include_nsfw", session.nsfw())), result -> {
+          "include_nsfw", session.nsfw(), "nsfw_only", session.nsfw())), result -> {
             if (generation != requestGeneration || !filters.isShowing()) return;
             people.setEnabled(true);
             ArrayList<String> names = new ArrayList<>();

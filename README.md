@@ -1,6 +1,6 @@
 # CyLibrarian Android
 
-Current app version: **v1.1.5**.
+Current app version: **v1.1.6**.
 
 Browse media and texts and back up selected photo and video albums to Canalave over its
 private HTTPS portal.
