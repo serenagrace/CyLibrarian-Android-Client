@@ -19,6 +19,7 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +77,7 @@ public class BrowseFeatureTest {
 
   private static final class Server extends Dispatcher {
     final List<String> operations = Collections.synchronizedList(new ArrayList<>());
+    final Map<String, JSONObject> arguments = Collections.synchronizedMap(new HashMap<>());
     volatile boolean failSecond;
     volatile int statusCount;
 
@@ -86,8 +88,9 @@ public class BrowseFeatureTest {
       try {
         String operation = path.substring(path.lastIndexOf('/') + 1);
         operations.add(operation);
+        JSONObject args = new JSONObject(request.getBody().readUtf8());
+        arguments.put(operation, args);
         if (operation.equals("browse")) {
-          JSONObject args = new JSONObject(request.getBody().readUtf8());
           int offset = args.optInt("offset");
           JSONArray items = new JSONArray();
           for (int i = offset; i < Math.min(offset + 30, 90); i++)
@@ -114,7 +117,6 @@ public class BrowseFeatureTest {
           return json(new JSONObject().put("jobs", new JSONArray()));
         if (operation.equals("tag") || operation.equals("collection-change")
             || operation.equals("item-trash")) {
-          JSONObject args = new JSONObject(request.getBody().readUtf8());
           operations.add(operation + ":" + args.optString("item_id"));
           return json(new JSONObject().put("found",
               !(failSecond && args.optString("item_id").equals(id(1)))));
@@ -123,6 +125,12 @@ public class BrowseFeatureTest {
           return json(new JSONObject().put("collections", new JSONArray()
               .put(new JSONObject().put("id", "archive").put("name", "Archive")
                   .put("system_role", "archive"))));
+        if (operation.equals("tags")) return json(new JSONObject().put("tags", new JSONArray()));
+        if (operation.equals("contributors")) return json(new JSONObject().put("contributors", new JSONArray()));
+        if (operation.equals("face-groups") || operation.equals("face-gallery"))
+          return json(new JSONObject().put("faces", new JSONArray()));
+        if (operation.equals("trash") || operation.equals("pending-images"))
+          return json(new JSONObject().put("items", new JSONArray()));
         return new MockResponse().setResponseCode(404);
       } catch (Exception error) {
         throw new AssertionError(error);
@@ -340,18 +348,82 @@ public class BrowseFeatureTest {
         set(activity, "searchScrollActive", true);
         set(activity, "searchLastFirst", 12);
         set(activity, "searchLastTop", 0);
-        activity.updateSearchForScroll(13, 0);
+        activity.updateSearchForScroll(12, -activity.dp(8));
+        activity.updateSearchForScroll(12, -activity.dp(5));
+        assertEquals(View.VISIBLE, searchBar.getVisibility());
+        activity.updateSearchForScroll(12, -activity.dp(50));
         assertEquals(View.GONE, searchBar.getVisibility());
         set(activity, "searchScrollAdjusting", false);
-        set(activity, "searchLastFirst", 13);
+        set(activity, "searchLastFirst", 12);
+        set(activity, "searchLastTop", -activity.dp(50));
+        activity.updateSearchForScroll(12, -activity.dp(42));
+        activity.updateSearchForScroll(12, -activity.dp(45));
+        assertEquals(View.GONE, searchBar.getVisibility());
         activity.updateSearchForScroll(12, 0);
         assertEquals(View.VISIBLE, searchBar.getVisibility());
+        set(activity, "searchScrollAdjusting", false);
+        GridView scrollGrid = (GridView) field(activity, "grid");
+        int rowHeight = scrollGrid.getChildCount() == 0 ? activity.dp(120)
+            : scrollGrid.getChildAt(0).getHeight() + scrollGrid.getVerticalSpacing();
+        if (rowHeight <= 0) rowHeight = activity.dp(120);
+        set(activity, "searchLastFirst", 12);
+        set(activity, "searchLastTop", -rowHeight + activity.dp(2));
+        activity.updateSearchForScroll(15, -activity.dp(1));
+        assertEquals(View.VISIBLE, searchBar.getVisibility());
+        activity.updateSearchForScroll(15, -activity.dp(49));
+        assertEquals(View.GONE, searchBar.getVisibility());
+        set(activity, "searchScrollAdjusting", true);
+        activity.updateSearchForScroll(12, 0);
+        assertEquals(View.GONE, searchBar.getVisibility());
         ((View) field(activity, "clearSearch")).performClick();
         assertEquals("", field(activity, "query"));
         assertEquals(View.GONE, searchBar.getVisibility());
       } finally {
         controller.pause().stop().destroy();
       }
+    }
+  }
+
+  @Test public void nsfwModeScopesNonReviewRequestsButNotReview() throws Exception {
+    Settings settings = new Settings(org.robolectric.RuntimeEnvironment.getApplication());
+    settings.prefs.edit().clear().putBoolean("developer_mode", true)
+        .putBoolean("include_nsfw", true).commit();
+    try (MockWebServer server = new MockWebServer()) {
+      Server dispatcher = new Server();
+      server.setDispatcher(dispatcher);
+      server.start();
+      ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+      MainActivity activity = controller.get();
+      connect(activity, server);
+      try {
+        String[][] pages = {
+          {"Photos / Browse", "browse"}, {"Photos / Collections", "collections"},
+          {"Photos / Contributors", "contributors"}, {"Photos / Tags", "tags"},
+          {"Photos / Faces", "face-groups"}, {"Photos / Trash", "trash"}
+        };
+        for (String[] page : pages) {
+          dispatcher.arguments.remove(page[1]);
+          activity.showPage(page[0]);
+          waitFor(() -> dispatcher.arguments.containsKey(page[1]));
+          assertTrue(page[1], dispatcher.arguments.get(page[1]).optBoolean("nsfw_only"));
+        }
+        activity.showPage("Review / Pending");
+        waitFor(() -> dispatcher.arguments.containsKey("pending-images"));
+        assertTrue(dispatcher.arguments.get("pending-images").optBoolean("include_nsfw"));
+        assertFalse(dispatcher.arguments.get("pending-images").optBoolean("nsfw_only"));
+        activity.openItem(new JSONObject().put("id", id(1)), "media");
+        assertTrue(shadowOf(activity).getNextStartedActivityForResult().intent
+            .getBooleanExtra("review_context", false));
+        settings.prefs.edit().putBoolean("include_nsfw", false).commit();
+        dispatcher.arguments.remove("browse");
+        activity.showPage("Photos / Browse");
+        waitFor(() -> dispatcher.arguments.containsKey("browse"));
+        assertFalse(dispatcher.arguments.get("browse").optBoolean("nsfw_only"));
+      } finally {
+        controller.pause().stop().destroy();
+      }
+    } finally {
+      settings.prefs.edit().clear().commit();
     }
   }
 

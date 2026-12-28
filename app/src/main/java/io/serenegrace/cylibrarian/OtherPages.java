@@ -139,13 +139,14 @@ final class OtherPages {
   private void collections() {
     button("Create collection", () -> prompt("Collection name", "", name ->
         action("collection-create", ArchiveSession.args("name", name, "item_kind", "media"))));
-    request("collections", ArchiveSession.args("include_nsfw", session.nsfw(),
+    request("collections", ArchiveSession.args("include_nsfw", session.nsfw(), "nsfw_only", session.nsfw(),
         "item_kind", "media"), result -> {
       JSONArray entries = result.optJSONArray("collections");
-      if (entries == null || entries.length() == 0) text("No collections.");
-      else for (int i = 0; i < entries.length(); i++) {
+      int shown = 0;
+      if (entries != null) for (int i = 0; i < entries.length(); i++) {
         JSONObject entry = entries.optJSONObject(i);
-        if (entry == null) continue;
+        if (entry == null || (session.nsfw() && entry.optInt("item_count") == 0)) continue;
+        shown++;
         String id = entry.optString("id");
         String name = entry.optString("name");
         button(name + " (" + entry.optInt("item_count") + ")",
@@ -158,11 +159,13 @@ final class OtherPages {
                       "confirmed", true, "item_kind", "media"))).show());
         }
       }
+      if (shown == 0) text("No collections.");
     });
   }
 
   private void contributors() {
-    request("contributors", ArchiveSession.args("include_nsfw", session.nsfw()), result -> {
+    request("contributors", ArchiveSession.args("include_nsfw", session.nsfw(),
+        "nsfw_only", session.nsfw()), result -> {
       JSONArray entries = result.optJSONArray("contributors");
       if (entries == null || entries.length() == 0) text("No contributors.");
       else for (int i = 0; i < entries.length(); i++) {
@@ -173,7 +176,8 @@ final class OtherPages {
   }
 
   private void tags() {
-    request("tags", ArchiveSession.args("include_nsfw", session.nsfw(), "offset", offset),
+    request("tags", ArchiveSession.args("include_nsfw", session.nsfw(),
+        "nsfw_only", session.nsfw(), "offset", offset),
         result -> {
           JSONArray entries = result.optJSONArray("tags");
           if (entries == null || entries.length() == 0) text("No tags.");
@@ -209,8 +213,8 @@ final class OtherPages {
       button("Cancel merge", () -> { mergeSource = null; render(); });
     }
     JSONObject arguments = faceGroup == null
-        ? ArchiveSession.args("include_nsfw", session.nsfw(), "offset", offset)
-        : ArchiveSession.args("include_nsfw", session.nsfw(), "offset", offset,
+        ? ArchiveSession.args("include_nsfw", session.nsfw(), "nsfw_only", session.nsfw(), "offset", offset)
+        : ArchiveSession.args("include_nsfw", session.nsfw(), "nsfw_only", session.nsfw(), "offset", offset,
             "person_id", faceGroup);
     request(faceGroup == null ? "face-groups" : "face-gallery", arguments, result -> {
       JSONArray entries = result.optJSONArray("faces");
@@ -284,7 +288,7 @@ final class OtherPages {
 
   private void trash(String kind) {
     request("trash", ArchiveSession.args("item_kind", kind, "offset", offset,
-        "include_nsfw", session.nsfw()), result -> {
+        "include_nsfw", session.nsfw(), "nsfw_only", session.nsfw()), result -> {
       JSONArray entries = result.optJSONArray("items");
       if (entries == null || entries.length() == 0) text("Trash is empty.");
       else for (int i = 0; i < entries.length(); i++) {

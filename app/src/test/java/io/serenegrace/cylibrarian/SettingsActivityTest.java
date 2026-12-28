@@ -158,18 +158,18 @@ public class SettingsActivityTest {
           < versionPosition);
       assertTrue(layout.indexOfChild(find(root, "Scan now"))
           < layout.indexOfChild(find(root, "Check for updates")));
-      assertNull(find(root, "Include NSFW items: On"));
-      assertNull(find(root, "Include NSFW items: Off"));
+      assertNull(find(root, "NSFW-only mode: On"));
+      assertNull(find(root, "NSFW-only mode: Off"));
       assertFalse(session.nsfw());
       ShadowToast.reset();
       for (int i = 0; i < 9; i++) version.performClick();
       assertFalse(settings.prefs.getBoolean("developer_mode", false));
       ShadowSystemClock.advanceBy(Duration.ofMillis(1001));
       for (int i = 0; i < 9; i++) version.performClick();
-      assertNull(find(root, "Include NSFW items: On"));
+      assertNull(find(root, "NSFW-only mode: On"));
       version.performClick();
       assertNull(ShadowToast.getTextOfLatestToast());
-      Button control = (Button) find(root, "Include NSFW items: On");
+      Button control = (Button) find(root, "NSFW-only mode: On");
       assertNotNull(control);
       assertTrue(layout.indexOfChild((View) control.getParent())
           > layout.indexOfChild(find(root, "Accent colors: Canalave")));
@@ -178,12 +178,12 @@ public class SettingsActivityTest {
       assertTrue(session.nsfw());
       control.performClick();
       assertFalse(session.nsfw());
-      assertNotNull(find(root, "Include NSFW items: Off"));
+      assertNotNull(find(root, "NSFW-only mode: Off"));
       version.performClick();
       controller.pause().stop().destroy();
       controller = Robolectric.buildActivity(SettingsActivity.class).setup();
       root = controller.get().findViewById(android.R.id.content);
-      control = (Button) find(root, "Include NSFW items: Off");
+      control = (Button) find(root, "NSFW-only mode: Off");
       assertNotNull(control);
       control.performClick();
       assertTrue(session.nsfw());

@@ -187,10 +187,12 @@ public final class ItemActivity extends Activity {
     int expected = ++loadRevision;
     session.run(() -> {
       JSONObject loaded = session.call("item", ArchiveSession.args("item_id", itemId,
-          "include_nsfw", session.nsfw()));
+          "include_nsfw", session.nsfw(), "nsfw_only",
+          session.nsfw() && !getIntent().getBooleanExtra("review_context", false)));
       if (!loaded.optBoolean("found")) throw new IOException("Item not found.");
       JSONObject groups = session.call("collections", ArchiveSession.args("item_id", itemId,
-          "item_kind", kind, "include_nsfw", session.nsfw()));
+          "item_kind", kind, "include_nsfw", session.nsfw(), "nsfw_only",
+          session.nsfw() && !getIntent().getBooleanExtra("review_context", false)));
       return new JSONObject().put("item", loaded).put("collections", groups.optJSONArray("collections"));
     }, result -> {
       if (expected != loadRevision || !itemId.equals(id)) return;
@@ -536,7 +538,8 @@ public final class ItemActivity extends Activity {
 
   private void chooseSeries(int offset) {
     runAction(() -> session.call("series-list", ArchiveSession.args("offset", offset,
-        "item_kind", kind, "include_nsfw", session.nsfw())), result -> {
+        "item_kind", kind, "include_nsfw", session.nsfw(), "nsfw_only",
+        session.nsfw() && !getIntent().getBooleanExtra("review_context", false))), result -> {
           JSONArray entries = result.optJSONArray("items");
           int size = entries == null ? 0 : entries.length();
           String[] names = new String[size + (result.optBoolean("more") ? 1 : 0)];
