@@ -48,6 +48,13 @@ public final class BackupJob extends JobService {
     return scanning && manualScanning;
   }
 
+  static String errorMessage(Exception error) {
+    String message = error.getMessage();
+    if (error instanceof ArchiveApi.BackupTimeout
+        || (message != null && message.startsWith("Canalave returned HTTP "))) return message;
+    return error.getClass().getSimpleName();
+  }
+
   static boolean hasAccess(Context context) {
     return hasImageAccess(context) || hasVideoAccess(context);
   }
@@ -150,11 +157,8 @@ public final class BackupJob extends JobService {
             next = scan(stopped, revision, manual);
           } catch (Exception error) {
             if (!stopped.get()) {
-              String message = error.getMessage();
-              if (message == null || !message.startsWith("Canalave returned HTTP "))
-                message = error.getClass().getSimpleName();
               if (settings.prefs.getLong("revision", 0) == revision)
-                settings.prefs.edit().putString("status", "Backup error: " + message).apply();
+                settings.prefs.edit().putString("status", "Backup error: " + errorMessage(error)).apply();
               if ((manual || !settings.prefs.getBoolean("paused", true))
                   && settings.prefs.getLong("revision", 0) == revision)
                 BackupNotifications.error(this, error);
