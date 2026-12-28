@@ -379,7 +379,8 @@ public class BackupJobTest {
     Context context = RuntimeEnvironment.getApplication();
     new Settings(context).prefs.edit().clear().commit();
     SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().get();
-    android.view.View shell = ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+    ViewGroup root = (ViewGroup) ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+    android.view.View shell = root.getChildAt(1);
     shell.dispatchApplyWindowInsets(
         new WindowInsets.Builder().setSystemWindowInsets(Insets.of(0, 80, 0, 40)).build());
     assertEquals(80, shell.getPaddingTop());
