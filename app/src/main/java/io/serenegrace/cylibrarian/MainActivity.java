@@ -72,6 +72,7 @@ public final class MainActivity extends Activity {
   private float drawerDownX, drawerDownY;
   private boolean drawerSwipeConsumed;
   private boolean backToSidebar;
+  private int topInset, bottomInset;
   private boolean searchOpen, searchScrollActive, searchScrollAdjusting;
   private int searchLastFirst = -1, searchLastTop;
   private final ArrayList<LinearLayout> drawerSections = new ArrayList<>();
@@ -91,11 +92,16 @@ public final class MainActivity extends Activity {
     useDefaultContributor();
     nsfw = session.nsfw();
     root = new FrameLayout(this);
+    View statusBackground = Appearance.addToolbarStatusBar(this, root);
     LinearLayout shell = new LinearLayout(this);
     shell.setOrientation(LinearLayout.VERTICAL);
     shell.setOnApplyWindowInsetsListener((v, insets) -> {
       v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
           insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+      topInset = insets.getSystemWindowInsetTop();
+      bottomInset = insets.getSystemWindowInsetBottom();
+      Appearance.setStatusBarHeight(statusBackground, topInset);
+      if (drawer != null) updateDrawerInsets();
       return insets;
     });
     toolbar = new LinearLayout(this);
@@ -366,10 +372,16 @@ public final class MainActivity extends Activity {
     bottomNav(drawer, "Settings", R.drawable.ic_settings);
     FrameLayout.LayoutParams params =
         new FrameLayout.LayoutParams(dp(280), -1, Gravity.TOP | Gravity.START);
-    android.view.WindowInsets insets = root.getRootWindowInsets();
-    params.topMargin = dp(56) + (insets == null ? 0 : insets.getSystemWindowInsetTop());
-    params.bottomMargin = insets == null ? 0 : insets.getSystemWindowInsetBottom();
+    params.topMargin = dp(56) + topInset;
     root.addView(drawer, params);
+    updateDrawerInsets();
+  }
+
+  private void updateDrawerInsets() {
+    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) drawer.getLayoutParams();
+    params.topMargin = dp(56) + topInset;
+    drawer.setLayoutParams(params);
+    drawer.setPadding(0, 0, 0, bottomInset);
   }
 
   @Override

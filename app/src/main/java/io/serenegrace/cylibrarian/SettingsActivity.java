@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -77,6 +78,8 @@ public final class SettingsActivity extends Activity {
     updates = new UpdateManager(this);
     certificates = new CertificateDownload(this);
     selected = new HashSet<>(settings.prefs.getStringSet("albums", Collections.emptySet()));
+    FrameLayout root = new FrameLayout(this);
+    View statusBackground = Appearance.addToolbarStatusBar(this, root);
     LinearLayout shell = new LinearLayout(this);
     shell.setOrientation(LinearLayout.VERTICAL);
     shell.setOnApplyWindowInsetsListener(
@@ -86,6 +89,7 @@ public final class SettingsActivity extends Activity {
               insets.getSystemWindowInsetTop(),
               insets.getSystemWindowInsetRight(),
               insets.getSystemWindowInsetBottom());
+          Appearance.setStatusBarHeight(statusBackground, insets.getSystemWindowInsetTop());
           return insets;
         });
     LinearLayout toolbar = new LinearLayout(this);
@@ -109,7 +113,8 @@ public final class SettingsActivity extends Activity {
     int padding = (int) (16 * getResources().getDisplayMetrics().density);
     layout.setPadding(padding, padding, padding, padding);
     scroll.addView(layout);
-    setContentView(shell);
+    root.addView(shell);
+    setContentView(root);
     label(layout, "App");
     Button appearance = new Button(this);
     appearance.setText("Appearance: " + ("system".equals(theme) ? "Match system" : theme));

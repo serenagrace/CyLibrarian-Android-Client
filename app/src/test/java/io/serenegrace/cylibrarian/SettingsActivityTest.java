@@ -10,6 +10,9 @@ import android.app.Activity;
 import android.content.Intent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.Insets;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.TextView;
 import java.time.Duration;
@@ -61,10 +64,33 @@ public class SettingsActivityTest {
       View back = findDescription(activity.findViewById(android.R.id.content), "Back to navigation");
       assertNotNull(back);
       assertEquals(1, ((ViewGroup) back.getParent()).getChildCount());
+      assertEquals(((ColorDrawable) ((View) back.getParent()).getBackground()).getColor(),
+          activity.getWindow().getStatusBarColor());
+      assertEquals(0, activity.getWindow().getDecorView().getSystemUiVisibility()
+          & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
       assertEquals(0, activity.getWindow().getAttributes().flags
           & android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
       back.performClick();
       assertTrue(activity.isFinishing());
+    } finally {
+      controller.pause().stop().destroy();
+    }
+  }
+
+  @Test
+  @Config(sdk = 35)
+  public void settingsDrawsToolbarColorBehindStatusBar() {
+    ActivityController<SettingsActivity> controller = Robolectric.buildActivity(SettingsActivity.class).setup();
+    try {
+      SettingsActivity activity = controller.get();
+      ViewGroup content = activity.findViewById(android.R.id.content);
+      ViewGroup root = (ViewGroup) content.getChildAt(0);
+      View statusBackground = root.getChildAt(0);
+      root.getChildAt(1).dispatchApplyWindowInsets(new WindowInsets.Builder()
+          .setSystemWindowInsets(Insets.of(0, 40, 0, 24)).build());
+      assertEquals(40, statusBackground.getLayoutParams().height);
+      assertEquals(Appearance.toolbarColor(activity),
+          ((ColorDrawable) statusBackground.getBackground()).getColor());
     } finally {
       controller.pause().stop().destroy();
     }

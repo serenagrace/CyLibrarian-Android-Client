@@ -10,7 +10,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.os.Bundle;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
+import android.view.WindowInsets;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.FrameLayout;
@@ -130,6 +132,7 @@ public class MainActivityTest {
           ((ColorDrawable) ((View) button.getParent()).getBackground()).getColor());
     }
     assertNotNull(find(root, "Canalave", false));
+    assertEquals(Color.rgb(29, 44, 64), activity.getWindow().getStatusBarColor());
     activity.showPage("Text / Browse");
     assertNotNull(find(root, "Canalave", false));
     assertEquals(View.GONE, find(root, "Upload photos and videos", true).getVisibility());
@@ -166,10 +169,39 @@ public class MainActivityTest {
     View toolbar = (View) find(root, "Open navigation", true).getParent();
     assertEquals(activity.getColor(android.R.color.system_accent1_800),
         ((ColorDrawable) toolbar.getBackground()).getColor());
+    FrameLayout activityRoot = (FrameLayout) ((ViewGroup) root).getChildAt(0);
+    assertEquals(((ColorDrawable) toolbar.getBackground()).getColor(),
+        ((ColorDrawable) activityRoot.getChildAt(0).getBackground()).getColor());
     find(root, "Open navigation", true).performClick();
     View drawer = (View) find(root, "Ingest", false).getParent();
     assertEquals(Color.WHITE, ((ColorDrawable) drawer.getBackground()).getColor());
     settings.prefs.edit().clear().commit();
+  }
+
+  @Test
+  @Config(sdk = 35)
+  public void drawerAndStatusBackgroundFollowChangingSystemInsets() {
+    MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+    View content = activity.findViewById(android.R.id.content);
+    find(content, "Open navigation", true).performClick();
+    LinearLayout drawer = (LinearLayout) find(content, "Settings", false).getParent();
+    FrameLayout root = (FrameLayout) drawer.getParent();
+    View shell = root.getChildAt(1);
+    shell.dispatchApplyWindowInsets(new WindowInsets.Builder()
+        .setSystemWindowInsets(Insets.of(0, 40, 0, 24)).build());
+    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) drawer.getLayoutParams();
+    assertEquals(activity.dp(56) + 40, params.topMargin);
+    assertEquals(0, params.bottomMargin);
+    assertEquals(24, drawer.getPaddingBottom());
+    View statusBackground = root.getChildAt(0);
+    assertEquals(40, statusBackground.getLayoutParams().height);
+    assertEquals(Appearance.toolbarColor(activity),
+        ((ColorDrawable) statusBackground.getBackground()).getColor());
+    shell.dispatchApplyWindowInsets(new WindowInsets.Builder()
+        .setSystemWindowInsets(Insets.of(0, 30, 0, 10)).build());
+    assertEquals(activity.dp(56) + 30, params.topMargin);
+    assertEquals(10, drawer.getPaddingBottom());
+    assertEquals(30, statusBackground.getLayoutParams().height);
   }
 
   @Test
