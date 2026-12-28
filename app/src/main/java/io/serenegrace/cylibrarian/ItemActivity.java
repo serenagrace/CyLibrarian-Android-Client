@@ -10,7 +10,6 @@ import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -355,15 +354,7 @@ public final class ItemActivity extends Activity {
             output.write(buffer, 0, count);
           }
         }
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(temporary.getAbsolutePath(), options);
-        if (options.outWidth <= 0 || options.outHeight <= 0) return null;
-        options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 4096)
-          options.inSampleSize *= 2;
-        options.inJustDecodeBounds = false;
-        return BitmapFactory.decodeFile(temporary.getAbsolutePath(), options);
+        return OrientedImage.decode(temporary);
       } finally {
         temporary.delete();
       }
@@ -461,8 +452,18 @@ public final class ItemActivity extends Activity {
     scroll.addView(list);
     AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tags").setView(scroll)
         .setPositiveButton("Close", null).create();
+    if ("nsfw".equals(item.optString("classification"))) {
+      Button remove = flat("Remove nsfw");
+      remove.setOnClickListener(v -> {
+        dialog.dismiss();
+        runAction(() -> mutate("tag-remove", ArchiveSession.args("item_id", id,
+            "tag_name", "nsfw", "include_nsfw", session.nsfw())), result -> load());
+      });
+      list.addView(remove);
+    }
     if (tags != null) for (int i = 0; i < tags.length(); i++) {
       String tag = tags.optString(i);
+      if ("nsfw".equals(tag) && "nsfw".equals(item.optString("classification"))) continue;
       Button remove = flat("Remove " + tag);
       remove.setOnClickListener(v -> {
         dialog.dismiss();
