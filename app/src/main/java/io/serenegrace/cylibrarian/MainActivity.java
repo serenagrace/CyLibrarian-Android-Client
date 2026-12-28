@@ -1,6 +1,7 @@
 package io.serenegrace.cylibrarian;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -26,6 +27,7 @@ import android.widget.GridView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -50,6 +52,8 @@ public final class MainActivity extends Activity {
   private TextView title, selectionCount;
   private GridView grid;
   private TextView browseStatus;
+  private ProgressBar browseSpinner;
+  private ProgressBar pullSpinner;
   private TimelineRail rail;
   private BrowseAdapter adapter;
   private String page = "Photos / Browse";
@@ -70,6 +74,7 @@ public final class MainActivity extends Activity {
   private int touchStart = -1, rangeEnd = -1;
   private float touchX, touchY, downX, downY;
   private boolean rangeDragging, rangeNewSelection;
+  private boolean pullCandidate;
   private float drawerDownX, drawerDownY;
   private boolean drawerSwipeConsumed;
   private boolean backToSidebar;
@@ -88,6 +93,7 @@ public final class MainActivity extends Activity {
     applyTheme(theme);
     Appearance.applyAccent(this);
     super.onCreate(state);
+    getWindow().setWindowAnimations(R.style.CanalaveTransitions);
     session = new ArchiveSession(this);
     settingsRevision = settings.prefs.getLong("revision", 0);
     defaultContributor = settings.prefs.getString("contributor", "").trim();
@@ -348,8 +354,7 @@ public final class MainActivity extends Activity {
   private void toggleDrawer() {
     backToSidebar = false;
     if (drawer != null) {
-      root.removeView(drawer);
-      drawer = null;
+      closeDrawer();
       return;
     }
 
@@ -377,6 +382,16 @@ public final class MainActivity extends Activity {
     params.topMargin = dp(56) + topInset;
     root.addView(drawer, params);
     updateDrawerInsets();
+    drawer.setTranslationX(-dp(280));
+    drawer.animate().translationX(0).setDuration(200).start();
+  }
+
+  private void closeDrawer() {
+    LinearLayout closing = drawer;
+    drawer = null;
+    closing.animate().cancel();
+    closing.animate().translationX(-dp(280)).setDuration(200)
+        .withEndAction(() -> root.removeView(closing)).start();
   }
 
   private void updateDrawerInsets() {
@@ -393,18 +408,29 @@ public final class MainActivity extends Activity {
       drawerDownX = event.getX();
       drawerDownY = event.getY();
     } else if (drawerSwipeConsumed) {
-      if (event.getActionMasked() == MotionEvent.ACTION_UP
-          || event.getActionMasked() == MotionEvent.ACTION_CANCEL) drawerSwipeConsumed = false;
+      if (drawer == null) {
+        drawerSwipeConsumed = false;
+      } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+        drawer.setTranslationX(Math.max(-dp(280), Math.min(0, event.getX() - drawerDownX)));
+      } else if (event.getActionMasked() == MotionEvent.ACTION_UP
+          || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+        boolean close = event.getActionMasked() == MotionEvent.ACTION_UP
+            && drawer.getTranslationX() < -dp(140);
+        drawerSwipeConsumed = false;
+        if (close) closeDrawer();
+        else drawer.animate().translationX(0).setDuration(200).start();
+      }
       return true;
     } else if (drawer != null && event.getActionMasked() == MotionEvent.ACTION_MOVE
         && event.getPointerCount() == 1) {
       float dx = event.getX() - drawerDownX, dy = event.getY() - drawerDownY;
-      if (dx < -dp(48) && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < -ViewConfiguration.get(this).getScaledTouchSlop() && Math.abs(dx) > Math.abs(dy)) {
         MotionEvent cancel = MotionEvent.obtain(event);
         cancel.setAction(MotionEvent.ACTION_CANCEL);
         super.dispatchTouchEvent(cancel);
         cancel.recycle();
-        toggleDrawer();
+        drawer.animate().cancel();
+        drawer.setTranslationX(Math.max(-dp(280), dx));
         drawerSwipeConsumed = true;
         return true;
       }
@@ -479,6 +505,7 @@ public final class MainActivity extends Activity {
 
   void showPage(String next) {
     cancelSelection();
+    boolean changingPage = !page.equals(next);
     page = next;
     kind = page.startsWith("Text") ? "text" : "media";
     generation++;
@@ -486,6 +513,14 @@ public final class MainActivity extends Activity {
     adapter = null;
     rail = null;
     content.removeAllViews();
+    browseSpinner = null;
+    pullSpinner = null;
+    if (changingPage) {
+      content.animate().cancel();
+      content.setTranslationX(Math.max(dp(40), content.getWidth()));
+      content.setAlpha(0f);
+      content.animate().translationX(0).alpha(1f).setDuration(200).start();
+    }
     boolean browse = page.endsWith(" / Browse") || page.equals("Photos / Archive");
     searchInput.setHint("Search " + ("text".equals(kind) ? "texts" : "media"));
     if (!searchInput.getText().toString().equals(query)) searchInput.setText(query);
@@ -539,10 +574,10 @@ public final class MainActivity extends Activity {
   }
 
   void openItem(JSONObject item, String itemKind) {
-    openItem(item, itemKind, -1);
+    openItem(item, itemKind, -1, null);
   }
 
-  private void openItem(JSONObject item, String itemKind, int position) {
+  private void openItem(JSONObject item, String itemKind, int position, View source) {
     Intent intent = new Intent(this, ItemActivity.class);
     intent.putExtra("id", item.optString("id", item.optString("item_id")));
     intent.putExtra("kind", itemKind);
@@ -563,7 +598,13 @@ public final class MainActivity extends Activity {
       intent.putExtra("browse_arguments", browseArguments(0, false).toString());
       intent.putExtra("browse_nearby", nearby.toString());
     }
-    startActivityForResult(intent, 1);
+    if (source != null && "media".equals(itemKind)) {
+      Bundle animation = ActivityOptions.makeScaleUpAnimation(
+          source, 0, 0, source.getWidth(), source.getHeight()).toBundle();
+      startActivityForResult(intent, 1, animation);
+    } else {
+      startActivityForResult(intent, 1);
+    }
   }
 
   static String displayDate(JSONObject item) {
@@ -604,15 +645,26 @@ public final class MainActivity extends Activity {
         if (!selected.add(itemId)) selected.remove(itemId);
         selectionToolbar();
         adapter.notifyDataSetChanged();
-      } else openItem(item, kind, position);
+      } else openItem(item, kind, position, view);
     });
     grid.setOnTouchListener((view, event) -> selectionTouch(event));
     content.addView(grid, new FrameLayout.LayoutParams(-1, -1));
     browseStatus = new TextView(this);
     browseStatus.setText("Loading...");
     browseStatus.setGravity(Gravity.CENTER);
+    browseStatus.setClickable(true);
+    browseStatus.setOnTouchListener((view, event) -> selectionTouch(event));
     content.addView(browseStatus, new FrameLayout.LayoutParams(-1, -1));
     grid.setEmptyView(browseStatus);
+    browseSpinner = new ProgressBar(this);
+    FrameLayout.LayoutParams spinnerParams = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
+    spinnerParams.topMargin = -dp(80);
+    content.addView(browseSpinner, spinnerParams);
+    pullSpinner = new ProgressBar(this);
+    pullSpinner.setVisibility(View.GONE);
+    FrameLayout.LayoutParams pullParams = new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+    pullParams.topMargin = dp(12);
+    content.addView(pullSpinner, pullParams);
     TextView noDate = new TextView(this);
     if ("media".equals(kind)) {
       noDate.setText("No Date");
@@ -636,6 +688,11 @@ public final class MainActivity extends Activity {
         int top = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
         updateSearchForScroll(first, top);
         if (rail == null || adapter == null || adapter.total == 0) return;
+        if (adapter.years == null || adapter.years.length() == 0) {
+          rail.setVisibility(View.INVISIBLE);
+          noDate.setVisibility(View.GONE);
+          return;
+        }
         JSONObject item = adapter.items.get(first);
         rail.update(adapter.years, adapter.total, first, item == null ? "" : displayDate(item));
         int undated = adapter.undatedStart();
@@ -717,6 +774,7 @@ public final class MainActivity extends Activity {
       case MotionEvent.ACTION_DOWN:
         downX = touchX = event.getX();
         downY = touchY = event.getY();
+        pullCandidate = !selecting && !grid.canScrollVertically(-1);
         touchStart = grid.pointToPosition((int) touchX, (int) touchY);
         rangeEnd = touchStart;
         if (touchStart >= 0 && adapter.items.containsKey(touchStart))
@@ -734,11 +792,15 @@ public final class MainActivity extends Activity {
         float slop = ViewConfiguration.get(this).getScaledTouchSlop();
         if (Math.abs(touchX - downX) > slop || Math.abs(touchY - downY) > slop)
           handler.removeCallbacks(beginRange);
+        if (pullCandidate && pullSpinner != null)
+          pullSpinner.setVisibility(touchY - downY > dp(24)
+              && touchY - downY > Math.abs(touchX - downX) * 1.5f ? View.VISIBLE : View.GONE);
         return false;
       case MotionEvent.ACTION_UP:
       case MotionEvent.ACTION_CANCEL:
         handler.removeCallbacks(beginRange);
         handler.removeCallbacks(autoScroll);
+        if (pullSpinner != null) pullSpinner.setVisibility(View.GONE);
         if (rangeDragging) {
           rangeDragging = false;
           if (event.getActionMasked() == MotionEvent.ACTION_UP) {
@@ -749,6 +811,18 @@ public final class MainActivity extends Activity {
           }
           return true;
         }
+        if (pullCandidate && event.getActionMasked() == MotionEvent.ACTION_UP
+            && event.getY() - downY >= dp(80)
+            && event.getY() - downY > Math.abs(event.getX() - downX) * 1.5f) {
+          pullCandidate = false;
+          MotionEvent cancel = MotionEvent.obtain(event);
+          cancel.setAction(MotionEvent.ACTION_CANCEL);
+          grid.onTouchEvent(cancel);
+          cancel.recycle();
+          refreshBrowse();
+          return true;
+        }
+        pullCandidate = false;
         return false;
       default:
         return rangeDragging;
@@ -864,7 +938,7 @@ public final class MainActivity extends Activity {
         .setNegativeButton("Cancel", null)
         .setPositiveButton("Add", (dialog, which) -> {
           String tags = input.getText().toString().trim();
-          if (!tags.isEmpty()) applySelection("tag", tags);
+          if (!tags.isEmpty()) applySelection("tag", tags, false);
         }).show();
   }
 
@@ -884,7 +958,7 @@ public final class MainActivity extends Activity {
             JSONObject entry = entries.optJSONObject(i);
             if (entry == null) continue;
             if (archive && "archive".equals(entry.optString("system_role"))) {
-              applySelection("collection-change", entry.optString("id"));
+              applySelection("collection-change", entry.optString("id"), true);
               return;
             }
             if (!archive) choices.add(entry);
@@ -898,7 +972,8 @@ public final class MainActivity extends Activity {
           for (int i = 0; i < names.length; i++) names[i] = choices.get(i).optString("name");
           new AlertDialog.Builder(this).setTitle("Add to collection")
               .setItems(names, (dialog, which) ->
-                  applySelection("collection-change", choices.get(which).optString("id")))
+                  applySelection("collection-change", choices.get(which).optString("id"),
+                      "archive".equals(choices.get(which).optString("system_role"))))
               .setNegativeButton("Cancel", null).show();
         }, error -> {
           if (generation != expectedGeneration || !selecting) return;
@@ -911,19 +986,22 @@ public final class MainActivity extends Activity {
   private void confirmTrashSelection() {
     new AlertDialog.Builder(this).setMessage("Move " + selected.size() + " selected items to Trash?")
         .setNegativeButton("Cancel", null)
-        .setPositiveButton("Move", (dialog, which) -> applySelection("item-trash", ""))
+        .setPositiveButton("Move", (dialog, which) -> applySelection("item-trash", "", true))
         .show();
   }
 
-  private void applySelection(String operation, String value) {
+  private void applySelection(String operation, String value, boolean removesFromBrowse) {
     int expectedGeneration = generation;
     String itemKind = kind;
     boolean includeNsfw = session.nsfw();
+    String excludedFilter = excluded;
     List<String> ids = new ArrayList<>(selected);
     selectionBusy = true;
     selectionToolbar();
     session.run(() -> {
       List<String> succeeded = new ArrayList<>();
+      Set<String> displaced = new HashSet<>();
+      boolean tagMembershipKnown = true;
       int ambiguous = 0;
       int blocked = 0;
       for (String id : ids) {
@@ -941,12 +1019,24 @@ public final class MainActivity extends Activity {
             if (unresolved != null && unresolved.length() > 0) ambiguous++;
             JSONArray rejected = result.optJSONArray("blocked");
             if (rejected != null && rejected.length() > 0) blocked++;
+            if ("tag".equals(operation)) {
+              JSONArray applied = result.optJSONArray("applied_tags");
+              if (applied == null) tagMembershipKnown = false;
+              else {
+                if (!includeNsfw && result.optBoolean("marked_nsfw")) displaced.add(id);
+                for (String excludedTag : excludedFilter.split(",")) {
+                  String canonical = excludedTag.trim().toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", "_");
+                  for (int i = 0; i < applied.length(); i++)
+                    if (canonical.equals(applied.optString(i))) displaced.add(id);
+                }
+              }
+            }
           }
         } catch (Exception ignored) {
           if (Thread.currentThread().isInterrupted()) break;
         }
       }
-      return new BulkResult(succeeded, ambiguous, blocked);
+      return new BulkResult(succeeded, ambiguous, blocked, displaced, tagMembershipKnown);
     }, result -> {
       if (generation != expectedGeneration || !selecting) return;
       selectionBusy = false;
@@ -957,7 +1047,25 @@ public final class MainActivity extends Activity {
       if (result.ambiguous > 0) message += " Resolve ambiguous tags in Tag Review.";
       if (result.blocked > 0) message += " Some tags were blocked.";
       Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-      if (failures == 0) refreshBrowse();
+      boolean nsfwTag = "tag".equals(operation) && !includeNsfw
+          && java.util.Arrays.stream(value.split(",")).anyMatch(tag -> "nsfw".equalsIgnoreCase(tag.trim()));
+      boolean removes = "item-trash".equals(operation) || nsfwTag
+          || (removesFromBrowse && collection == null);
+      boolean uncertainTag = nsfwTag && (result.ambiguous > 0 || result.blocked > 0);
+      boolean stableView = !uncertainTag
+          && ((query.isEmpty() && included.isEmpty() && excluded.isEmpty()) || removes);
+      boolean knownTagChange = "tag".equals(operation) && result.tagMembershipKnown;
+      Set<String> removedIds = knownTagChange ? result.displaced : new HashSet<>(result.succeeded);
+      if (knownTagChange) {
+        stableView = true;
+        removes = !removedIds.isEmpty();
+      }
+      if (!result.succeeded.isEmpty() && stableView
+          && (!removes || adapter.removeItems(removedIds))) {
+        selecting = !selected.isEmpty();
+        selectionToolbar();
+        adapter.notifyDataSetChanged();
+      } else if (failures == 0) refreshBrowse();
       else if (!result.succeeded.isEmpty()) {
         Set<String> failed = new HashSet<>(selected);
         refreshBrowse();
@@ -975,10 +1083,15 @@ public final class MainActivity extends Activity {
     final List<String> succeeded;
     final int ambiguous;
     final int blocked;
-    BulkResult(List<String> succeeded, int ambiguous, int blocked) {
+    final Set<String> displaced;
+    final boolean tagMembershipKnown;
+    BulkResult(List<String> succeeded, int ambiguous, int blocked, Set<String> displaced,
+        boolean tagMembershipKnown) {
       this.succeeded = succeeded;
       this.ambiguous = ambiguous;
       this.blocked = blocked;
+      this.displaced = displaced;
+      this.tagMembershipKnown = tagMembershipKnown;
     }
   }
 
@@ -995,6 +1108,7 @@ public final class MainActivity extends Activity {
     final Map<Integer, Long> retryAfter = new HashMap<>();
     final Map<Integer, Boolean> retryFirst = new HashMap<>();
     final int requestGeneration;
+    int dataRevision;
     JSONArray years = new JSONArray();
     int total;
 
@@ -1006,15 +1120,17 @@ public final class MainActivity extends Activity {
       if (!session.foreground() || android.os.SystemClock.elapsedRealtime()
           < retryAfter.getOrDefault(offset, 0L)) return;
       if (!pending.add(offset)) return;
+      int revision = dataRevision;
       Runnable fetch = () -> {
-        if (generation != requestGeneration || (!first &&
+        if (generation != requestGeneration || revision != dataRevision || (!first &&
             Math.abs(grid.getFirstVisiblePosition() - offset) > grid.getChildCount() + 90)) {
-          pending.remove(offset);
+          if (revision == dataRevision) pending.remove(offset);
           return;
         }
         JSONObject arguments = browseArguments(offset, first && "media".equals(kind));
         session.run(() -> session.call("browse", arguments), result -> {
-        if (generation != requestGeneration) return;
+        if (generation != requestGeneration || revision != dataRevision) return;
+        if (first && browseSpinner != null) browseSpinner.setVisibility(View.GONE);
         pending.remove(offset);
         failures.remove(offset);
         retryAfter.remove(offset);
@@ -1040,7 +1156,8 @@ public final class MainActivity extends Activity {
           pendingPosition = -1;
         }
         }, error -> {
-          if (generation != requestGeneration) return;
+          if (generation != requestGeneration || revision != dataRevision) return;
+          if (first && browseSpinner != null) browseSpinner.setVisibility(View.GONE);
           pending.remove(offset);
           browseStatus.setText(ArchiveSession.errorMessage(error));
           if (!first) session.reportFailure(error);
@@ -1058,6 +1175,54 @@ public final class MainActivity extends Activity {
       };
       if (first) fetch.run();
       else handler.postDelayed(fetch, 120);
+    }
+
+    boolean removeItems(Set<String> removed) {
+      Map<Integer, String> loaded = new HashMap<>();
+      List<Integer> positions = new ArrayList<>();
+      for (Map.Entry<Integer, JSONObject> entry : items.entrySet()) {
+        String id = entry.getValue().optString("id");
+        loaded.put(entry.getKey(), id);
+        if (removed.contains(id)) positions.add(entry.getKey());
+      }
+      if (positions.size() != removed.size()) return false;
+      int first = grid.getFirstVisiblePosition();
+      int anchor = BrowseSelection.anchor(loaded, removed, first, grid.getLastVisiblePosition());
+      View anchorView = anchor >= first ? grid.getChildAt(anchor - first) : null;
+      int top = anchorView != null ? anchorView.getTop()
+          : grid.getChildCount() > 0 ? grid.getChildAt(0).getTop() : 0;
+      Map<Integer, JSONObject> retained = new HashMap<>();
+      for (Map.Entry<Integer, JSONObject> entry : items.entrySet()) {
+        if (removed.contains(entry.getValue().optString("id"))) {
+          String date = displayDate(entry.getValue());
+          String year = date.equals("No Date") ? date : date.length() >= 4 ? date.substring(0, 4) : "";
+          if (years != null) for (int i = 0; i < years.length(); i++) {
+            JSONObject group = years.optJSONObject(i);
+            if (group != null && year.equals(group.optString("year"))) {
+              try { group.put("count", Math.max(0, group.optInt("count") - 1)); }
+              catch (org.json.JSONException ignored) {}
+              break;
+            }
+          }
+          continue;
+        }
+        int shift = 0;
+        for (int position : positions) if (position < entry.getKey()) shift++;
+        retained.put(entry.getKey() - shift, entry.getValue());
+      }
+      int shift = 0;
+      for (int position : positions) if (position < anchor) shift++;
+      dataRevision++;
+      pending.clear();
+      failures.clear();
+      retryAfter.clear();
+      retryFirst.clear();
+      items.clear();
+      items.putAll(retained);
+      total = Math.max(0, total - positions.size());
+      notifyDataSetChanged();
+      if (anchor >= 0 && total > 0) grid.setSelectionFromTop(anchor - shift, top);
+      return true;
     }
 
     void resumeRetries() {

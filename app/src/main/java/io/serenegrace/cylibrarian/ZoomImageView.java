@@ -6,6 +6,7 @@ import android.graphics.drawable.Drawable;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.ViewConfiguration;
 import android.widget.ImageView;
 import java.util.function.IntConsumer;
 
@@ -14,10 +15,12 @@ final class ZoomImageView extends ImageView {
   private final GestureDetector tapDetector;
   private final Matrix transform = new Matrix();
   private float zoom = 1, centerX, centerY;
-  private float lastX, lastY, downX, downY;
+  private float lastX, lastY;
+  private float downScreenX, downScreenY;
   private int activePointer = -1;
-  private boolean scaledGesture, scaling;
+  private boolean scaledGesture, scaling, draggingSwipe;
   private IntConsumer swipe;
+  private Runnable imageReady;
 
   ZoomImageView(Context context) {
     super(context);
@@ -50,9 +53,14 @@ final class ZoomImageView extends ImageView {
     swipe = listener;
   }
 
+  void setImageReadyListener(Runnable listener) {
+    imageReady = listener;
+  }
+
   @Override public void setImageDrawable(Drawable drawable) {
     super.setImageDrawable(drawable);
     if (transform != null) updateTransform();
+    if (drawable != null && imageReady != null) imageReady.run();
   }
 
   @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
@@ -90,13 +98,20 @@ final class ZoomImageView extends ImageView {
   @Override public boolean onTouchEvent(MotionEvent event) {
     int action = event.getActionMasked();
     if (action == MotionEvent.ACTION_DOWN) {
+      animate().cancel();
+      setTranslationX(0);
       activePointer = event.getPointerId(0);
-      downX = lastX = event.getX();
-      downY = lastY = event.getY();
+      lastX = event.getX();
+      lastY = event.getY();
+      downScreenX = event.getRawX();
+      downScreenY = event.getRawY();
       scaledGesture = zoom > 1.01f;
       scaling = false;
+      draggingSwipe = false;
     } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
       scaledGesture = true;
+      draggingSwipe = false;
+      setTranslationX(0);
     }
     tapDetector.onTouchEvent(event);
     scaleDetector.onTouchEvent(event);
@@ -108,6 +123,11 @@ final class ZoomImageView extends ImageView {
           centerX += x - lastX;
           centerY += y - lastY;
           updateTransform();
+        } else if (swipe != null && !scaledGesture && zoom <= 1.01f
+            && (draggingSwipe || (Math.abs(event.getRawX() - downScreenX) > ViewConfiguration.get(getContext()).getScaledTouchSlop()
+                && Math.abs(event.getRawX() - downScreenX) > Math.abs(event.getRawY() - downScreenY) * 1.5f))) {
+          draggingSwipe = true;
+          setTranslationX(event.getRawX() - downScreenX);
         }
         lastX = x;
         lastY = y;
@@ -126,14 +146,18 @@ final class ZoomImageView extends ImageView {
       }
       scaling = false;
     } else if (action == MotionEvent.ACTION_UP) {
-      float dx = event.getX() - downX, dy = event.getY() - downY;
+      float dx = event.getRawX() - downScreenX, dy = event.getRawY() - downScreenY;
       float threshold = 64 * getResources().getDisplayMetrics().density;
       if (swipe != null && !scaledGesture && zoom <= 1.01f && Math.abs(dx) >= threshold
           && Math.abs(dx) > Math.abs(dy) * 1.5f) swipe.accept(dx < 0 ? 1 : -1);
+      animate().translationX(0).setDuration(180).start();
       activePointer = -1;
+      draggingSwipe = false;
     } else if (action == MotionEvent.ACTION_CANCEL) {
       activePointer = -1;
       scaling = false;
+      draggingSwipe = false;
+      animate().translationX(0).setDuration(180).start();
     }
     return true;
   }

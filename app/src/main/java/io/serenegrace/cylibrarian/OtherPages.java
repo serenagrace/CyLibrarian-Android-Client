@@ -34,6 +34,8 @@ final class OtherPages {
   private Runnable ingestRefresh;
   private int renderRevision;
   private boolean statusPending, inboxPending;
+  private ProgressBar pageLoading;
+  private int pendingRequests;
 
   OtherPages(MainActivity activity, ArchiveSession session) {
     this.activity = activity;
@@ -61,6 +63,11 @@ final class OtherPages {
     layout.setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(16));
     scroll.addView(layout);
     content.addView(scroll);
+    pendingRequests = 0;
+    pageLoading = new ProgressBar(activity);
+    pageLoading.setVisibility(View.GONE);
+    content.addView(pageLoading, new FrameLayout.LayoutParams(
+        activity.dp(36), activity.dp(36), android.view.Gravity.CENTER));
     switch (page) {
       case "Photos / Collections": collections(); break;
       case "Photos / Contributors": contributors(); break;
@@ -95,9 +102,24 @@ final class OtherPages {
 
   private void request(String operation, JSONObject args, Consumer<JSONObject> success) {
     int revision = renderRevision;
+    pendingRequests++;
+    pageLoading.setVisibility(View.VISIBLE);
     session.run(() -> session.call(operation, args), result -> {
-      if (activity.currentPage(generation) && revision == renderRevision) success.accept(result);
+      if (activity.currentPage(generation) && revision == renderRevision) {
+        finishRequest();
+        success.accept(result);
+      }
+    }, error -> {
+      if (activity.currentPage(generation) && revision == renderRevision) {
+        finishRequest();
+        session.reportFailure(error);
+      }
     });
+  }
+
+  private void finishRequest() {
+    pendingRequests--;
+    pageLoading.setVisibility(pendingRequests > 0 ? View.VISIBLE : View.GONE);
   }
 
   private void action(String operation, JSONObject args) {

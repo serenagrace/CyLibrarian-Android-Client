@@ -1,6 +1,6 @@
 # CyLibrarian Android
 
-Current app version: **v1.1.6**.
+Current app version: **v1.2.0**.
 
 Browse media and texts and back up selected photo and video albums to Canalave over its
 private HTTPS portal.
@@ -50,10 +50,17 @@ Long-press a photo or text to select it; tap more items to toggle them. In
 selection mode, long-press and drag to apply the majority selection state to a
 range (ties select it); hold near an edge to scroll. The toolbar adds tags or a
 collection, archives, or moves the selection to Trash.
+Bulk actions keep loaded previews and anchor the grid to an unaffected visible
+item, or the nearest preceding survivor. Non-disruptive tags do not reload search
+results; adding an excluded tag removes only affected items with CyLibrarian 2.4.
+Pull down at the top of Browse to refresh, including after a connection failure.
 
 The image viewer provides
 Favorites, Archive, metadata, collections, Trash, download, and clipboard actions.
-Swipe between neighboring browse items; double-tap or pinch to zoom. Preview
+Swipe between neighboring browse items; double-tap or pinch to zoom. Photo
+and video swipes track the finger and can be reversed before release. The drawer
+also tracks reversible swipes; screen transitions and loading indicators provide
+feedback while navigating and waiting for media. Preview
 images are cached in memory and in app-private storage (up to 512 MiB, with
 unused entries expiring after 30 days). Android can clear this cache when needed.
 Faces groups similar detected faces, including unnamed people. Open a group to
