@@ -36,6 +36,13 @@ final class ArchiveApi {
     void update(long bytes);
   }
 
+  static final class BackupTimeout extends SocketTimeoutException {
+    BackupTimeout(String message, IOException cause) {
+      super(message);
+      initCause(cause);
+    }
+  }
+
   private final String origin;
   private final String password;
   private final OkHttpClient client;
@@ -95,13 +102,20 @@ final class ArchiveApi {
   synchronized void login() throws Exception {
     JSONObject data =
         password.isEmpty() ? new JSONObject() : new JSONObject().put("password", password);
-    try (Response response =
-        client.newCall(request("/canalave/api/login").post(json(data)).build()).execute()) {
-      response(response);
-      String header = response.header("Set-Cookie");
-      if (header == null || !header.startsWith("__Secure-canalave="))
-        throw new IOException("Canalave login did not return a session");
-      cookie = header.split(";", 2)[0];
+    for (int attempt = 0; ; attempt++) {
+      try (Response response =
+          client.newCall(request("/canalave/api/login").post(json(data)).build()).execute()) {
+        response(response);
+        String header = response.header("Set-Cookie");
+        if (header == null || !header.startsWith("__Secure-canalave="))
+          throw new IOException("Canalave login did not return a session");
+        cookie = header.split(";", 2)[0];
+        return;
+      } catch (IOException error) {
+        if (attempt >= 2 || !backupRetryable(error))
+          throw backupFailure(error, "Signing in to Canalave timed out");
+        Thread.sleep(500L * (attempt + 1));
+      }
     }
   }
 
@@ -218,7 +232,8 @@ final class ArchiveApi {
         }
         return response(response).getBoolean("found");
       } catch (IOException error) {
-        if (attempt >= 2 || !backupRetryable(error)) throw error;
+        if (attempt >= 2 || !backupRetryable(error))
+          throw backupFailure(error, "Checking backup status timed out");
         Thread.sleep(500L * (attempt + 1));
       }
     }
@@ -226,15 +241,26 @@ final class ArchiveApi {
 
   private static boolean backupRetryable(IOException error) {
     if (Thread.currentThread().isInterrupted()) return false;
+    boolean timedOut = false;
     for (Throwable cause = error; cause != null; cause = cause.getCause()) {
       if (cause instanceof SSLException) return false;
-      if (cause instanceof InterruptedIOException && !(cause instanceof SocketTimeoutException))
+      if (cause instanceof SocketTimeoutException) timedOut = true;
+      else if (cause instanceof InterruptedIOException)
         return false;
       if (cause == cause.getCause()) break;
     }
-    return error instanceof SocketTimeoutException || retryable(error)
+    return timedOut || retryable(error)
         || (error.getMessage() != null
             && error.getMessage().matches("Canalave returned HTTP 50[234]"));
+  }
+
+  private static IOException backupFailure(IOException error, String message) {
+    if (!backupRetryable(error)) return error;
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SocketTimeoutException) return new BackupTimeout(message, error);
+      if (cause == cause.getCause()) break;
+    }
+    return error;
   }
 
   boolean upload(
@@ -350,7 +376,9 @@ final class ArchiveApi {
         if (!result.getBoolean("found")) throw new IOException("Canalave did not accept photos");
         return result.getBoolean("queued");
       } catch (IOException error) {
-        if (attempt >= 1 || !allowed.allowed() || !backupRetryable(error)) throw error;
+        if (!allowed.allowed()) throw error;
+        if (attempt >= 1 || !backupRetryable(error))
+          throw backupFailure(error, "Uploading or waiting for Canalave timed out");
         attempt++;
         Thread.sleep(1000);
       }

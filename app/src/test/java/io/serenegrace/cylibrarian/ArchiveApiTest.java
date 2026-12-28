@@ -101,6 +101,91 @@ public class ArchiveApiTest {
   }
 
   @Test
+  public void retriesTransientBackupLoginTimeouts() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.enqueue(new MockResponse().setResponseCode(204)
+          .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+      server.start();
+      AtomicInteger attempts = new AtomicInteger();
+      OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+        if (chain.request().url().encodedPath().endsWith("/login")) {
+          int attempt = attempts.incrementAndGet();
+          if (attempt == 1) throw new SocketTimeoutException("login timeout");
+          if (attempt == 2) throw new IOException("wrapped", new SocketTimeoutException("timeout"));
+        }
+        return chain.proceed(chain.request());
+      }).build();
+      ArchiveApi api = new ArchiveApi(server.url("/").toString().replaceAll("/$", ""), "", client);
+      api.login();
+      assertEquals(3, attempts.get());
+      assertEquals("/canalave/api/login", server.takeRequest(5, TimeUnit.SECONDS).getPath());
+    }
+  }
+
+  @Test
+  public void doesNotRetryTlsOrInterruptedLoginFailures() throws Exception {
+    try (MockWebServer server = new MockWebServer()) {
+      server.start();
+      for (IOException failure : new IOException[] {
+          new SSLException("TLS failed", new SocketTimeoutException("timeout")),
+          new InterruptedIOException("cancelled")}) {
+        AtomicInteger attempts = new AtomicInteger();
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+          attempts.incrementAndGet();
+          throw failure;
+        }).build();
+        ArchiveApi api = new ArchiveApi(
+            server.url("/").toString().replaceAll("/$", ""), "", client);
+        try {
+          api.login();
+          fail("Login should fail without retrying");
+        } catch (IOException expected) {
+          assertEquals(1, attempts.get());
+        }
+      }
+    }
+  }
+
+  @Test
+  public void reportsWhichBackupRequestTimedOutAfterRetries() throws Exception {
+    String[] paths = {"/login", "/mobile/status", "/mobile/upload"};
+    String[] messages = {
+        "Signing in to Canalave timed out",
+        "Checking backup status timed out",
+        "Uploading or waiting for Canalave timed out"
+    };
+    for (int i = 0; i < paths.length; i++) {
+      try (MockWebServer server = new MockWebServer()) {
+        if (i != 0) server.enqueue(new MockResponse().setResponseCode(204)
+            .addHeader("Set-Cookie", "__Secure-canalave=session; Path=/canalave; Secure"));
+        server.start();
+        String path = paths[i];
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+          if (chain.request().url().encodedPath().endsWith(path))
+            throw new SocketTimeoutException("timeout");
+          return chain.proceed(chain.request());
+        }).build();
+        ArchiveApi api = new ArchiveApi(
+            server.url("/").toString().replaceAll("/$", ""), "", client);
+        try {
+          api.login();
+          if (i == 1) api.found("a".repeat(64), "Tester");
+          if (i == 2) {
+            File archive = temporary.newFile("timeout.tgz");
+            Files.write(archive.toPath(), new byte[] {1, 2, 3});
+            api.uploadArchive(archive, "Tester", "b".repeat(64), () -> true, bytes -> {});
+          }
+          fail("Backup request should time out");
+        } catch (ArchiveApi.BackupTimeout expected) {
+          assertEquals(messages[i], expected.getMessage());
+          assertEquals(messages[i], BackupJob.errorMessage(expected));
+          assertTrue(expected.getCause() instanceof SocketTimeoutException);
+        }
+      }
+    }
+  }
+
+  @Test
   public void retriesIdempotentBackupStatusAndAmbiguousArchiveTimeouts() throws Exception {
     try (MockWebServer server = new MockWebServer()) {
       server.enqueue(new MockResponse().setResponseCode(204)
