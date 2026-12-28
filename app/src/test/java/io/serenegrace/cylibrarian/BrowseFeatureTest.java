@@ -269,6 +269,34 @@ public class BrowseFeatureTest {
         .put("date", "2020-03-04").put("date_source", "capture")));
   }
 
+  @Test public void tagDialogDisplaysNsfwClassification() throws Exception {
+    android.content.Intent intent = new android.content.Intent(
+        org.robolectric.RuntimeEnvironment.getApplication(), ItemActivity.class)
+        .putExtra("id", id(1)).putExtra("kind", "media");
+    ActivityController<ItemActivity> controller = Robolectric.buildActivity(ItemActivity.class, intent).setup();
+    ItemActivity activity = controller.get();
+    try {
+      set(activity, "item", new JSONObject().put("classification", "nsfw")
+          .put("tags", new JSONArray().put("example").put("nsfw")));
+      invoke(activity, "tags", new Class<?>[0]);
+      android.app.AlertDialog dialog =
+          (android.app.AlertDialog) org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+      View root = dialog.getWindow().getDecorView();
+      assertEquals(1, count(root, "Remove nsfw"));
+      assertEquals(1, count(root, "Remove example"));
+      dialog.dismiss();
+
+      set(activity, "item", new JSONObject().put("classification", "unknown")
+          .put("tags", new JSONArray()));
+      invoke(activity, "tags", new Class<?>[0]);
+      dialog = (android.app.AlertDialog) org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+      assertEquals(0, count(dialog.getWindow().getDecorView(), "Remove nsfw"));
+      dialog.dismiss();
+    } finally {
+      controller.pause().stop().destroy();
+    }
+  }
+
   @Test public void videoOverlaysUseTheSeriesCoverOrIndividualFilename() throws Exception {
     assertTrue(MainActivity.videoCover(new JSONObject().put("name", "clip.mp4")
         .put("cover_name", JSONObject.NULL)));
